@@ -90,7 +90,9 @@ transaction (`SET LOCAL`).
 
 A statement of the application never outlives the 10 s budget of a request. A migration may build
 an index for minutes, but gives up after 5 s on a lock: a DDL statement that waits for one blocks
-every query queued behind it, so it fails and the deployment is tried again.
+every query queued behind it, so it fails. A migrator that exits with 75 once its lock waits ran out
+is run again by the agent, with backoff; any other failure fails the commit (see
+[migration exit codes](deployment.md#migration-exit-codes)).
 
 The roles carry no connection limit. Each service opens a pool of 5 connections and, with jobs, 2
 more; PostgreSQL keeps its default of 100.

@@ -16,7 +16,8 @@
 #      reconcile allowlisted companion replicas after their owners, with migrations on owners only;
 #   4. record the commit as applied; or as failed when the desired state itself is wrong (never
 #      retried); or retry on the next tick when the failure is transient (registry, network), and
-#      notify once per commit.
+#      notify once per commit. A migration that exits with 75 is transient too, but its retries
+#      back off and are bounded: once they run out, the commit fails.
 #
 # Configuration: /etc/cadenway/agent.env (written by Ansible). Decrypted values are never logged.
 set -euo pipefail
@@ -42,6 +43,16 @@ readonly LOCK_FILE=${CADENWAY_LOCK_FILE:-/run/lock/cadenway-agent.lock}
 readonly MIRROR=$ROOT/ops.git
 # Exit status of a failure worth retrying on the next tick (sysexits EX_TEMPFAIL).
 readonly TRANSIENT=75
+# The contract of a migration container (docs/deployment.md#migration-exit-codes): exit TRANSIENT
+# means "nothing to fix, run me again as is" (a lock wait ran out, every step being idempotent);
+# any other nonzero exit means "fix the cause first". The same image runs again for the same
+# desired state, the first time after MIGRATION_RETRY_DELAY seconds, then after a delay doubled
+# each time up to 16 times the first, MIGRATION_ATTEMPTS runs in all. The defaults wait 1, 2, 4, 8
+# and 16 minutes: a timer tick each at first, about half an hour in all, enough for a nightly dump
+# or a long transaction to release its locks, without a broken migration blocking its service for
+# hours. The previous version keeps serving meanwhile.
+readonly MIGRATION_ATTEMPTS=${CADENWAY_MIGRATION_ATTEMPTS:-6}
+readonly MIGRATION_RETRY_DELAY=${CADENWAY_MIGRATION_RETRY_DELAY:-60}
 # Companions are defined in their owner's Compose file and share its release and database.
 declare -Ar COMPANION_OWNERS=(
   [task-service-relay]=task-service
@@ -253,11 +264,69 @@ roll_out() {
   done
 }
 
+# The retry record of a deployable's migrations, "<attempts> <not before, epoch seconds>
+# <fingerprint>", belongs to one desired state: a changed fingerprint starts with a full budget, as
+# does every migration after a failed commit. Prints the attempts made and the time before
+# which the next one waits, "0 0" without a record for this desired state.
+# Arguments: environment, service, desired fingerprint.
+migration_retry_state() {
+  local attempts=0 not_before=0 retry_for=''
+  read -r attempts not_before retry_for < <(read_state "$STATE_DIR/$1/migration-retries/$2") || true
+  if [[ $retry_for == "$3" && $attempts =~ ^[0-9]+$ && $not_before =~ ^[0-9]+$ ]]; then
+    printf '%s %s\n' "$attempts" "$not_before"
+  else
+    printf '0 0\n'
+  fi
+}
+
+# Succeeds, and says so, while the next migration attempt of a deployable has to wait.
+# Arguments: environment, service, desired fingerprint.
+migration_waits() {
+  local attempts not_before now
+  read -r attempts not_before < <(migration_retry_state "$1" "$2" "$3")
+  printf -v now '%(%s)T' -1
+  ((now < not_before)) || return 1
+  log "$1/$2: migration attempt $((attempts + 1)) of $MIGRATION_ATTEMPTS in $((not_before - now)) s; the running version, if any, keeps serving"
+}
+
+# Runs the migrations of a deployable under the retry contract of MIGRATION_ATTEMPTS.
+# Arguments: environment, service, desired fingerprint.
+# Returns 0 once migrated; TRANSIENT after an attempt that exited with TRANSIENT while attempts are
+# left; 1 on any other failure or when no attempt is left.
+migrate_with_retries() {
+  local env=$1 service=$2 desired=$3 retry attempts _ now code=0 delay
+  retry=$STATE_DIR/$env/migration-retries/$service
+  read -r attempts _ < <(migration_retry_state "$env" "$service" "$desired")
+  migrate "$env" "$service" || code=$?
+  if ((code == 0)); then
+    rm -f "$retry"
+    return 0
+  fi
+  if ((code != TRANSIENT)); then
+    rm -f "$retry"
+    log "$env/$service: the migrations failed (exit $code)"
+    return 1
+  fi
+  attempts=$((attempts + 1))
+  if ((attempts >= MIGRATION_ATTEMPTS)); then
+    rm -f "$retry"
+    log "$env/$service: the migrations failed temporarily (exit $TRANSIENT) $attempts times; no attempt left"
+    return 1
+  fi
+  # Doubled after each attempt, up to 16 times the first delay.
+  delay=$((MIGRATION_RETRY_DELAY << (attempts < 5 ? attempts - 1 : 4)))
+  printf -v now '%(%s)T' -1
+  mkdir -p "${retry%/*}"
+  printf '%s %s %s\n' "$attempts" "$((now + delay))" "$desired" >"$retry"
+  log "$env/$service: the migrations failed temporarily (exit $TRANSIENT), attempt $attempts of $MIGRATION_ATTEMPTS; retrying the same image in $delay s, the running version, if any, keeps serving"
+  return "$TRANSIENT"
+}
+
 # Brings one deployable to its desired state. A no-op when its fingerprint is the one applied and
 # every container runs that configuration and is healthy. Returns 1 when the desired state fails
-# (migrations, health), TRANSIENT when its image cannot be pulled.
+# (migrations, health), TRANSIENT when its image cannot be pulled or its migrations will run again.
 apply_service() {
-  local env=$1 service=$2 record desired hash container
+  local env=$1 service=$2 record desired hash container code
   local -a running
   record=$STATE_DIR/$env/services/$service
   desired=$(fingerprint "$env" "$service") || return 1
@@ -273,14 +342,16 @@ apply_service() {
     [[ $unchanged == true ]] && return 0
   fi
 
+  if migration_waits "$env" "$service" "$desired"; then
+    return "$TRANSIENT"
+  fi
   env_compose "$env" pull --quiet "$service" || {
     log "$env/$service: the image cannot be pulled"
     return "$TRANSIENT"
   }
-  migrate "$env" "$service" || {
-    log "$env/$service: the migrations failed"
-    return 1
-  }
+  code=0
+  migrate_with_retries "$env" "$service" "$desired" || code=$?
+  ((code == 0)) || return "$code"
   if ((${#running[@]} == 0)); then
     if ! env_compose "$env" up -d --no-deps --wait --wait-timeout "$HEALTH_TIMEOUT" "$service"; then
       # An unhealthy first container would later look applied: it goes.
@@ -557,18 +628,21 @@ apply_environment() {
     0)
       printf '%s\n' "$commit" >"$state/applied"
       rm -f "$state/failed" "$state/retrying"
+      rm -rf "$state/migration-retries"
       notify "cadenway $env: ${commit:0:12} applied in $((SECONDS - start)) s; checked ${changed[*]:-no deployable} ($(git -C "$worktree" log -1 --format=%s))"
       ;;
     "$TRANSIENT")
       # Tried again every tick; said once per commit.
       if [[ $(read_state "$state/retrying") != "$commit" ]]; then
         printf '%s\n' "$commit" >"$state/retrying"
-        notify "cadenway $env: ${commit:0:12} not fully applied (registry, network or start-up); retrying every minute"
+        notify "cadenway $env: ${commit:0:12} not fully applied (registry, network, start-up or a temporary migration failure); retrying"
       fi
       ;;
     *)
       printf '%s\n' "$commit" >"$state/failed"
       rm -f "$state/retrying"
+      # The next commit gives every migration a full budget again.
+      rm -rf "$state/migration-retries"
       # The worktree goes back to what runs, so a manual `docker compose` sees the applied state.
       [[ -n $applied ]] && checkout "$worktree" "$applied"
       notify "cadenway $env: ${commit:0:12} FAILED after $((SECONDS - start)) s; not retried until a new commit"
@@ -579,6 +653,10 @@ apply_environment() {
 
 main() {
   local commit env status=0
+  if [[ ! $MIGRATION_ATTEMPTS =~ ^[1-9][0-9]{0,2}$ || ! $MIGRATION_RETRY_DELAY =~ ^[0-9]{1,6}$ ]]; then
+    log 'CADENWAY_MIGRATION_ATTEMPTS must be 1 to 999 and CADENWAY_MIGRATION_RETRY_DELAY 0 to 999999 s'
+    exit 1
+  fi
   exec 9>"$LOCK_FILE"
   flock -n 9 || {
     log 'another run is in progress'
