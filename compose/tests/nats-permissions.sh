@@ -30,7 +30,6 @@ readonly REFUSED='Permissions Violation'
 # this list and the configuration differ, so a grant always comes with its test.
 readonly CONSUMERS='
 organization EVENTS organization-service__project-seat-entitlement evt.subscription.changed.v1 billing identity
-organization EVENTS organization-service__record-subscription-change-v2 evt.subscription.changed.v2 billing storage
 billing EVENTS billing-service__register-organization evt.organization.created.v1 organization identity
 billing EVENTS billing-service__record-member-joined evt.member.joined.v1 organization identity
 billing EVENTS billing-service__record-member-role-changed evt.member.role-changed.v1 organization identity
@@ -783,7 +782,6 @@ for row in \
   'notification EVENTS notification-service__request-member-email evt.member.joined.v1' \
   'notification EVENTS_RESTRICTED notification-service__audit-code restricted.one-time-code.issued.v1' \
   'notification EVENTS_RESTRICTED notification-service__email-sales-request-v2 restricted.sales-request.submitted.v1' \
-  'organization EVENTS organization-service__record-subscription-change evt.subscription.changed.v2' \
   'search EVENTS search-service__index-task evt.task.created.v1' \
   'realtime-gateway EVENTS realtime-gateway__relay-task evt.task.created.v1'; do
   read -r user stream consumer filter <<<"$row"
