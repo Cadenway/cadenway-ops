@@ -143,6 +143,12 @@ SQL
     "${IDENTITY_DB_MIGRATOR_PASSWORD:-}" "${IDENTITY_DB_APP_PASSWORD:-}"
   ensure_service_database organization \
     "${ORGANIZATION_DB_MIGRATOR_PASSWORD:-}" "${ORGANIZATION_DB_APP_PASSWORD:-}"
+  # organization-service tells a statement timeout from an explicit cancel (both SQLSTATE 57014) by
+  # PostgreSQL's English message, so its application role gets untranslated server messages
+  # whatever the cluster locale (its MODULE.md, Transactions). Only a superuser may set
+  # lc_messages; under another language the service fails safe to an internal error.
+  psql -v ON_ERROR_STOP=1 --quiet --no-psqlrc --username "$superuser" --dbname postgres \
+    --command "ALTER ROLE organization_app SET lc_messages = 'C'"
   ensure_service_database billing \
     "${BILLING_DB_MIGRATOR_PASSWORD:-}" "${BILLING_DB_APP_PASSWORD:-}"
   ensure_service_database task \

@@ -13,10 +13,10 @@ refused.
 
 | User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))             |
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | three consumers on `EVENTS`                    |
+| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                     |
 | `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | seven on `EVENTS`                              |
 | `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`                                                                                                                     | six on `EVENTS`                                |
-| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | five on `EVENTS`                               |
+| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                                |
 | `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                    |
 | `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                               |
 | `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | twenty on `EVENTS`, two on `EVENTS_RESTRICTED` |
@@ -24,7 +24,7 @@ refused.
 | `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                                |
 | `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                                 |
 | `api-gateway`      | API gateway               | `evt.api-usage.>`                                                                                                                                                        | nothing                                        |
-| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 28 consumers on `EVENTS`                       |
+| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                       |
 | `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                     |
 
 A subject is `evt.<event-name>`. The entity normally decides who may publish; the shared
@@ -96,59 +96,63 @@ acknowledgement subjects (`manageConsumers: false` in `@cadenway/nest-messaging`
 The consumers granted today, as the services declare them on their `main` branch or will in the
 release that adds them (see [adding a consumer](#adding-a-consumer)):
 
-| User               | Consumer                                                 | Stream              | Filter                                      | Published by | For                                                                             |
-| ------------------ | -------------------------------------------------------- | ------------------- | ------------------------------------------- | ------------ | ------------------------------------------------------------------------------- |
-| `identity`         | `identity-service__project-member-joined`                | `EVENTS`            | `evt.member.joined.v1`                      | organization | Its projection of the memberships, checked when a session switches organization |
-| `identity`         | `identity-service__project-member-role-changed`          | `EVENTS`            | `evt.member.role-changed.v1`                | organization | The same projection                                                             |
-| `identity`         | `identity-service__project-member-removed`               | `EVENTS`            | `evt.member.removed.v1`                     | organization | The same projection                                                             |
-| `organization`     | `organization-service__project-user-signed-up`           | `EVENTS`            | `evt.user.signed-up.v1`                     | identity     | Its directory of the users: names and e-mails in the member list                |
-| `organization`     | `organization-service__project-user-email-verified`      | `EVENTS`            | `evt.user.email-verified.v1`                | identity     | The same directory                                                              |
-| `organization`     | `organization-service__project-user-profile-updated`     | `EVENTS`            | `evt.user.profile-updated.v1`               | identity     | The same directory                                                              |
-| `organization`     | `organization-service__project-user-email-changed`       | `EVENTS`            | `evt.user.email-changed.v1`                 | identity     | The same directory                                                              |
-| `organization`     | `organization-service__project-user-two-step`            | `EVENTS`            | `evt.user.two-step-verification-changed.v1` | identity     | The same directory: the two-step verification column of the member list         |
-| `organization`     | `organization-service__remove-deleted-user`              | `EVENTS`            | `evt.user.deleted.v1`                       | identity     | Removing the memberships of a deleted account                                   |
-| `task`             | `task-service__project-member-joined`                    | `EVENTS`            | `evt.member.joined.v1`                      | organization | Its projection of the memberships: the roles it checks and the valid assignees  |
-| `task`             | `task-service__project-member-role-changed`              | `EVENTS`            | `evt.member.role-changed.v1`                | organization | The same projection                                                             |
-| `task`             | `task-service__project-member-removed`                   | `EVENTS`            | `evt.member.removed.v1`                     | organization | The same projection, which also unassigns a removed member                      |
-| `notification`     | `notification-service__request-invitation-email`         | `EVENTS`            | `evt.invitation.issued.v1`                  | organization | The invitation e-mail                                                           |
-| `notification`     | `notification-service__request-password-changed-email`   | `EVENTS`            | `evt.user.password-changed.v1`              | identity     | The password-changed security e-mail                                            |
-| `notification`     | `notification-service__request-email-changed-email`      | `EVENTS`            | `evt.user.email-changed.v1`                 | identity     | The address-changed security e-mail                                             |
-| `notification`     | `notification-service__request-new-device-email`         | `EVENTS`            | `evt.session.opened-on-new-device.v1`       | identity     | The new-device sign-in security e-mail                                          |
-| `notification`     | `notification-service__request-deletion-scheduled-email` | `EVENTS`            | `evt.user.deletion-scheduled.v1`            | identity     | The deletion-scheduled security e-mail                                          |
-| `notification`     | `notification-service__request-deletion-cancelled-email` | `EVENTS`            | `evt.user.deletion-cancelled.v1`            | identity     | The deletion-cancelled security e-mail                                          |
-| `notification`     | `notification-service__request-two-step-email`           | `EVENTS`            | `evt.user.two-step-verification-changed.v1` | identity     | The two-step verification security e-mail                                       |
-| `notification`     | `notification-service__request-code-email`               | `EVENTS_RESTRICTED` | `restricted.one-time-code.issued.v1`        | identity     | The code e-mail (see [restricted events](#restricted-events))                   |
-| `notification`     | `notification-service__request-password-reset-email`     | `EVENTS_RESTRICTED` | `restricted.password-reset-link.issued.v1`  | identity     | The password reset e-mail (see [restricted events](#restricted-events))         |
-| `realtime-gateway` | `realtime-gateway__relay-session-revoked`                | `EVENTS`            | `evt.session.revoked.v1`                    | identity     | Closing the sockets of a revoked session (invalidation)                         |
-| `realtime-gateway` | `realtime-gateway__relay-session-organization-changed`   | `EVENTS`            | `evt.session.organization-changed.v1`       | identity     | Closing the sockets of a session that switched organization (invalidation)      |
-| `realtime-gateway` | `realtime-gateway__relay-member-removed`                 | `EVENTS`            | `evt.member.removed.v1`                     | organization | Closing the sockets of a removed member (invalidation)                          |
-| `realtime-gateway` | `realtime-gateway__relay-member-role-changed`            | `EVENTS`            | `evt.member.role-changed.v1`                | organization | Re-checking the rooms of a member whose role changed (invalidation)             |
-| `realtime-gateway` | `realtime-gateway__relay-space-updated`                  | `EVENTS`            | `evt.space.updated.v1`                      | task         | Re-checking space rooms when its visibility or owner changes (invalidation)     |
-| `realtime-gateway` | `realtime-gateway__relay-space-access-changed`           | `EVENTS`            | `evt.space.access-changed.v1`               | task         | Re-checking space rooms (invalidation)                                          |
-| `realtime-gateway` | `realtime-gateway__relay-space-access-republished`       | `EVENTS`            | `evt.space.access-republished.v1`           | task         | Re-checking space rooms (invalidation)                                          |
-| `realtime-gateway` | `realtime-gateway__relay-space-deleted`                  | `EVENTS`            | `evt.space.deleted.v1`                      | task         | Re-checking space rooms (invalidation)                                          |
-| `realtime-gateway` | `realtime-gateway__relay-list-access-changed`            | `EVENTS`            | `evt.list.access-changed.v1`                | task         | Re-checking list rooms (invalidation)                                           |
-| `realtime-gateway` | `realtime-gateway__relay-list-deleted`                   | `EVENTS`            | `evt.list.deleted.v1`                       | task         | Re-checking list rooms (invalidation)                                           |
-| `realtime-gateway` | `realtime-gateway__relay-task-created`                   | `EVENTS`            | `evt.task.created.v1`                       | task         | Relaying the task created fact to list rooms                                    |
-| `realtime-gateway` | `realtime-gateway__relay-task-archived`                  | `EVENTS`            | `evt.task.archived.v1`                      | task         | Relaying the task archived fact to list rooms                                   |
-| `realtime-gateway` | `realtime-gateway__relay-task-unarchived`                | `EVENTS`            | `evt.task.unarchived.v1`                    | task         | Relaying the task unarchived fact to list rooms                                 |
-| `realtime-gateway` | `realtime-gateway__relay-task-restored`                  | `EVENTS`            | `evt.task.restored.v1`                      | task         | Relaying the task restored fact to list rooms                                   |
-| `realtime-gateway` | `realtime-gateway__relay-task-trashed`                   | `EVENTS`            | `evt.task.trashed.v1`                       | task         | Closing the rooms of a trashed task (invalidation)                              |
-| `realtime-gateway` | `realtime-gateway__relay-task-trashed-list`              | `EVENTS`            | `evt.task.trashed.v1`                       | task         | Relaying the task trashed fact to list rooms                                    |
-| `realtime-gateway` | `realtime-gateway__relay-task-purged`                    | `EVENTS`            | `evt.task.purged.v1`                        | task         | Reconciling the rooms of a purged task (invalidation)                           |
-| `realtime-gateway` | `realtime-gateway__relay-task-updated`                   | `EVENTS`            | `evt.task.updated.v1`                       | task         | The task change notice; a move re-checks its rooms (invalidation)               |
-| `realtime-gateway` | `realtime-gateway__relay-task-moved-list`                | `EVENTS`            | `evt.task.updated.v1`                       | task         | Relaying a move to the former list room                                         |
-| `realtime-gateway` | `realtime-gateway__relay-task-status-changed`            | `EVENTS`            | `evt.task.status-changed.v1`                | task         | The task change notice                                                          |
-| `realtime-gateway` | `realtime-gateway__relay-comment-created`                | `EVENTS`            | `evt.comment.created.v1`                    | task         | The comment notice                                                              |
-| `realtime-gateway` | `realtime-gateway__relay-git-branch-created`             | `EVENTS`            | `evt.git.branch-created.v1`                 | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-pr-opened`                  | `EVENTS`            | `evt.git.pr-opened.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-pr-merged`                  | `EVENTS`            | `evt.git.pr-merged.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-pr-closed`                  | `EVENTS`            | `evt.git.pr-closed.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-checks-completed`           | `EVENTS`            | `evt.git.checks-completed.v1`               | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-pr-reopened`                | `EVENTS`            | `evt.git.pr-reopened.v1`                    | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-git-link-updated`               | `EVENTS`            | `evt.git.link-updated.v1`                   | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                         |
-| `realtime-gateway` | `realtime-gateway__relay-notification-created`           | `EVENTS`            | `evt.notification.created.v1`               | notification | The inbox notice, with `REALTIME_PERSONAL_NOTICES_ENABLED`                      |
-| `realtime-gateway` | `realtime-gateway__relay-reminder-due`                   | `EVENTS`            | `evt.reminder.due.v1`                       | notification | The reminder notice, with `REALTIME_PERSONAL_NOTICES_ENABLED`                   |
+| User               | Consumer                                                     | Stream              | Filter                                      | Published by | For                                                                              |
+| ------------------ | ------------------------------------------------------------ | ------------------- | ------------------------------------------- | ------------ | -------------------------------------------------------------------------------- |
+| `identity`         | `identity-service__project-member-joined`                    | `EVENTS`            | `evt.member.joined.v1`                      | organization | Its projection of the memberships, checked when a session switches organization  |
+| `identity`         | `identity-service__project-member-role-changed`              | `EVENTS`            | `evt.member.role-changed.v1`                | organization | The same projection                                                              |
+| `identity`         | `identity-service__project-member-removed`                   | `EVENTS`            | `evt.member.removed.v1`                     | organization | The same projection                                                              |
+| `identity`         | `identity-service__project-ownership-transferred`            | `EVENTS`            | `evt.organization.ownership-transferred.v1` | organization | The same projection: the two role changes of an ownership transfer               |
+| `organization`     | `organization-service__project-user-signed-up`               | `EVENTS`            | `evt.user.signed-up.v1`                     | identity     | Its directory of the users: names and e-mails in the member list                 |
+| `organization`     | `organization-service__project-user-email-verified`          | `EVENTS`            | `evt.user.email-verified.v1`                | identity     | The same directory                                                               |
+| `organization`     | `organization-service__project-user-profile-updated`         | `EVENTS`            | `evt.user.profile-updated.v1`               | identity     | The same directory                                                               |
+| `organization`     | `organization-service__project-user-email-changed`           | `EVENTS`            | `evt.user.email-changed.v1`                 | identity     | The same directory                                                               |
+| `organization`     | `organization-service__project-user-two-step`                | `EVENTS`            | `evt.user.two-step-verification-changed.v1` | identity     | The same directory: the two-step verification column of the member list          |
+| `organization`     | `organization-service__remove-deleted-user`                  | `EVENTS`            | `evt.user.deleted.v1`                       | identity     | Removing the memberships of a deleted account                                    |
+| `task`             | `task-service__project-member-joined`                        | `EVENTS`            | `evt.member.joined.v1`                      | organization | Its projection of the memberships: the roles it checks and the valid assignees   |
+| `task`             | `task-service__project-member-role-changed`                  | `EVENTS`            | `evt.member.role-changed.v1`                | organization | The same projection                                                              |
+| `task`             | `task-service__project-member-removed`                       | `EVENTS`            | `evt.member.removed.v1`                     | organization | The same projection, which also unassigns a removed member                       |
+| `task`             | `task-service__project-ownership-transferred`                | `EVENTS`            | `evt.organization.ownership-transferred.v1` | organization | The same projection: the two role changes of an ownership transfer               |
+| `notification`     | `notification-service__request-invitation-email`             | `EVENTS`            | `evt.invitation.issued.v1`                  | organization | The invitation e-mail                                                            |
+| `notification`     | `notification-service__request-password-changed-email`       | `EVENTS`            | `evt.user.password-changed.v1`              | identity     | The password-changed security e-mail                                             |
+| `notification`     | `notification-service__request-email-changed-email`          | `EVENTS`            | `evt.user.email-changed.v1`                 | identity     | The address-changed security e-mail                                              |
+| `notification`     | `notification-service__request-new-device-email`             | `EVENTS`            | `evt.session.opened-on-new-device.v1`       | identity     | The new-device sign-in security e-mail                                           |
+| `notification`     | `notification-service__request-deletion-scheduled-email`     | `EVENTS`            | `evt.user.deletion-scheduled.v1`            | identity     | The deletion-scheduled security e-mail                                           |
+| `notification`     | `notification-service__request-deletion-cancelled-email`     | `EVENTS`            | `evt.user.deletion-cancelled.v1`            | identity     | The deletion-cancelled security e-mail                                           |
+| `notification`     | `notification-service__request-two-step-email`               | `EVENTS`            | `evt.user.two-step-verification-changed.v1` | identity     | The two-step verification security e-mail                                        |
+| `notification`     | `notification-service__request-code-email`                   | `EVENTS_RESTRICTED` | `restricted.one-time-code.issued.v1`        | identity     | The code e-mail (see [restricted events](#restricted-events))                    |
+| `notification`     | `notification-service__request-password-reset-email`         | `EVENTS_RESTRICTED` | `restricted.password-reset-link.issued.v1`  | identity     | The password reset e-mail (see [restricted events](#restricted-events))          |
+| `realtime-gateway` | `realtime-gateway__relay-session-revoked`                    | `EVENTS`            | `evt.session.revoked.v1`                    | identity     | Closing the sockets of a revoked session (invalidation)                          |
+| `realtime-gateway` | `realtime-gateway__relay-session-organization-changed`       | `EVENTS`            | `evt.session.organization-changed.v1`       | identity     | Closing the sockets of a session that switched organization (invalidation)       |
+| `realtime-gateway` | `realtime-gateway__relay-member-removed`                     | `EVENTS`            | `evt.member.removed.v1`                     | organization | Closing the sockets of a removed member (invalidation)                           |
+| `realtime-gateway` | `realtime-gateway__relay-member-role-changed`                | `EVENTS`            | `evt.member.role-changed.v1`                | organization | Re-checking the rooms of a member whose role changed (invalidation)              |
+| `realtime-gateway` | `realtime-gateway__relay-organization-ownership-transferred` | `EVENTS`            | `evt.organization.ownership-transferred.v1` | organization | Its two role changes (invalidation), with `REALTIME_OWNERSHIP_TRANSFERS_ENABLED` |
+| `realtime-gateway` | `realtime-gateway__relay-space-updated`                      | `EVENTS`            | `evt.space.updated.v1`                      | task         | Re-checking space rooms when its visibility or owner changes (invalidation)      |
+| `realtime-gateway` | `realtime-gateway__relay-space-access-changed`               | `EVENTS`            | `evt.space.access-changed.v1`               | task         | Re-checking space rooms (invalidation)                                           |
+| `realtime-gateway` | `realtime-gateway__relay-space-access-republished`           | `EVENTS`            | `evt.space.access-republished.v1`           | task         | Re-checking space rooms (invalidation)                                           |
+| `realtime-gateway` | `realtime-gateway__relay-space-deleted`                      | `EVENTS`            | `evt.space.deleted.v1`                      | task         | Re-checking space rooms (invalidation)                                           |
+| `realtime-gateway` | `realtime-gateway__relay-list-access-changed`                | `EVENTS`            | `evt.list.access-changed.v1`                | task         | Re-checking list rooms (invalidation)                                            |
+| `realtime-gateway` | `realtime-gateway__relay-list-deleted`                       | `EVENTS`            | `evt.list.deleted.v1`                       | task         | Re-checking list rooms (invalidation)                                            |
+| `realtime-gateway` | `realtime-gateway__relay-task-created`                       | `EVENTS`            | `evt.task.created.v1`                       | task         | Relaying the task created fact to list rooms                                     |
+| `realtime-gateway` | `realtime-gateway__relay-task-archived`                      | `EVENTS`            | `evt.task.archived.v1`                      | task         | Relaying the task archived fact to list rooms                                    |
+| `realtime-gateway` | `realtime-gateway__relay-task-unarchived`                    | `EVENTS`            | `evt.task.unarchived.v1`                    | task         | Relaying the task unarchived fact to list rooms                                  |
+| `realtime-gateway` | `realtime-gateway__relay-task-restored`                      | `EVENTS`            | `evt.task.restored.v1`                      | task         | Relaying the task restored fact to list rooms                                    |
+| `realtime-gateway` | `realtime-gateway__relay-task-trashed`                       | `EVENTS`            | `evt.task.trashed.v1`                       | task         | Closing the rooms of a trashed task (invalidation)                               |
+| `realtime-gateway` | `realtime-gateway__relay-task-trashed-list`                  | `EVENTS`            | `evt.task.trashed.v1`                       | task         | Relaying the task trashed fact to list rooms                                     |
+| `realtime-gateway` | `realtime-gateway__relay-task-purged`                        | `EVENTS`            | `evt.task.purged.v1`                        | task         | Reconciling the rooms of a purged task (invalidation)                            |
+| `realtime-gateway` | `realtime-gateway__relay-task-updated`                       | `EVENTS`            | `evt.task.updated.v1`                       | task         | The task change notice; a move re-checks its rooms (invalidation)                |
+| `realtime-gateway` | `realtime-gateway__relay-task-moved-list`                    | `EVENTS`            | `evt.task.updated.v1`                       | task         | Relaying a move to the former list room                                          |
+| `realtime-gateway` | `realtime-gateway__relay-task-status-changed`                | `EVENTS`            | `evt.task.status-changed.v1`                | task         | The task change notice                                                           |
+| `realtime-gateway` | `realtime-gateway__relay-comment-created`                    | `EVENTS`            | `evt.comment.created.v1`                    | task         | The comment notice                                                               |
+| `realtime-gateway` | `realtime-gateway__relay-git-branch-created`                 | `EVENTS`            | `evt.git.branch-created.v1`                 | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-pr-opened`                      | `EVENTS`            | `evt.git.pr-opened.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-pr-merged`                      | `EVENTS`            | `evt.git.pr-merged.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-pr-closed`                      | `EVENTS`            | `evt.git.pr-closed.v1`                      | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-checks-completed`               | `EVENTS`            | `evt.git.checks-completed.v1`               | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-pr-reopened`                    | `EVENTS`            | `evt.git.pr-reopened.v1`                    | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-git-link-updated`                   | `EVENTS`            | `evt.git.link-updated.v1`                   | integration  | The Git link notice, with `REALTIME_GIT_RELAYS_ENABLED`                          |
+| `realtime-gateway` | `realtime-gateway__relay-notification-created`               | `EVENTS`            | `evt.notification.created.v1`               | notification | The inbox notice, with `REALTIME_PERSONAL_NOTICES_ENABLED`                       |
+| `realtime-gateway` | `realtime-gateway__relay-reminder-due`                       | `EVENTS`            | `evt.reminder.due.v1`                       | notification | The reminder notice, with `REALTIME_PERSONAL_NOTICES_ENABLED`                    |
+| `realtime-gateway` | `realtime-gateway__relay-user-status-message-changed`        | `EVENTS`            | `evt.user.status-message-changed.v1`        | identity     | The status message notice, with `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED`         |
 
 The following consumers are also declared by the current service sources. Some start only when
 their feature switch or source connections are configured; the grants are present ahead of time.
@@ -304,10 +308,13 @@ the realtime latch, the dead-letter worker of notification-service logs a marker
 advisory. Changes to either durable list require the same
 [coordinated cutover](#changing-the-invalidation-consumers) as the realtime list.
 
-The realtime gateway starts its seven Git consumers and its two personal notice consumers only when
-its [relay switches](service-environment.md#realtime-relays) are on; the grant is there in every
+The realtime gateway starts its ownership transfer consumer, its seven Git consumers, its two
+personal notice consumers and its status message consumer only when its
+[relay switches](service-environment.md#realtime-relays) are on; the grant is there in every
 environment either way, and a consumer it does not start uses none of it. Its thirteen
-invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories).
+invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories); the
+ownership transfer consumer joins them in a
+[later step](#adding-the-ownership-transfer-invalidation).
 
 ### Adding a consumer
 
@@ -490,6 +497,26 @@ promote it promptly. Accepting a superset of subjects in `@cadenway/nest-messagi
 that window. A removed handler keeps its grant until no running release uses it. The same
 cutover applies to the Search and Billing rebuild advisory durable lists: a mismatched list blocks
 the corresponding proof until the service release and latch declaration agree.
+
+### Adding the ownership transfer invalidation
+
+`realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37) is
+granted, but not latched yet. The gateway counts it among its invalidation durables only while
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is on, which no environment does
+([relay switches](service-environment.md#realtime-relays)). Adding it under the exact check above
+would be the cutover just described. It waits instead for the gateway to check its latch in the
+covers mode of `@cadenway/nest-messaging`, where the latch may watch more durables than those that
+gate admission. Then, in this order:
+
+1. Add `relay-organization-ownership-transferred` to `REALTIME_INVALIDATION_DURABLES` of
+   `compose/nats/ensure-streams.sh` and to the latch list of `compose/tests/nats-permissions.sh`,
+   with `ENSURE_STREAMS_SHA256`, once every environment runs a gateway release that uses covers
+   mode. The latch then watches 28 subjects; a gateway with the switch off still admits sockets.
+2. Then set `REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true` in each environment's `secrets.sops.env`,
+   and in `compose/compose.local.yaml`, before organization-service accepts transfers of ownership.
+
+The reverse order would make a gateway with the switch on refuse every socket, since its latch
+would not watch the durable.
 
 ## Rebuilds
 

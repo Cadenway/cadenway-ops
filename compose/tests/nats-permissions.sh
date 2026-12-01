@@ -95,6 +95,7 @@ search EVENTS search-service__index-file-deleted-v1 evt.file.deleted.v1 storage 
 identity EVENTS identity-service__project-member-joined evt.member.joined.v1 organization organization
 identity EVENTS identity-service__project-member-role-changed evt.member.role-changed.v1 organization notification
 identity EVENTS identity-service__project-member-removed evt.member.removed.v1 organization task
+identity EVENTS identity-service__project-ownership-transferred evt.organization.ownership-transferred.v1 organization billing
 organization EVENTS organization-service__project-user-signed-up evt.user.signed-up.v1 identity identity
 organization EVENTS organization-service__project-user-email-verified evt.user.email-verified.v1 identity notification
 organization EVENTS organization-service__project-user-profile-updated evt.user.profile-updated.v1 identity search
@@ -104,6 +105,7 @@ organization EVENTS organization-service__remove-deleted-user evt.user.deleted.v
 task EVENTS task-service__project-member-joined evt.member.joined.v1 organization identity
 task EVENTS task-service__project-member-role-changed evt.member.role-changed.v1 organization notification
 task EVENTS task-service__project-member-removed evt.member.removed.v1 organization search
+task EVENTS task-service__project-ownership-transferred evt.organization.ownership-transferred.v1 organization identity
 notification EVENTS notification-service__request-invitation-email evt.invitation.issued.v1 organization organization
 notification EVENTS notification-service__request-password-changed-email evt.user.password-changed.v1 identity organization
 notification EVENTS notification-service__request-email-changed-email evt.user.email-changed.v1 identity organization
@@ -117,6 +119,7 @@ realtime-gateway EVENTS realtime-gateway__relay-session-revoked evt.session.revo
 realtime-gateway EVENTS realtime-gateway__relay-session-organization-changed evt.session.organization-changed.v1 identity task
 realtime-gateway EVENTS realtime-gateway__relay-member-removed evt.member.removed.v1 organization notification
 realtime-gateway EVENTS realtime-gateway__relay-member-role-changed evt.member.role-changed.v1 organization search
+realtime-gateway EVENTS realtime-gateway__relay-organization-ownership-transferred evt.organization.ownership-transferred.v1 organization task
 realtime-gateway EVENTS realtime-gateway__relay-space-updated evt.space.updated.v1 task api-gateway
 realtime-gateway EVENTS realtime-gateway__relay-space-access-changed evt.space.access-changed.v1 task billing
 realtime-gateway EVENTS realtime-gateway__relay-space-access-republished evt.space.access-republished.v1 task document
@@ -143,6 +146,7 @@ realtime-gateway EVENTS realtime-gateway__relay-git-pr-reopened evt.git.pr-reope
 realtime-gateway EVENTS realtime-gateway__relay-git-link-updated evt.git.link-updated.v1 integration notification
 realtime-gateway EVENTS realtime-gateway__relay-notification-created evt.notification.created.v1 notification organization
 realtime-gateway EVENTS realtime-gateway__relay-reminder-due evt.reminder.due.v1 notification task
+realtime-gateway EVENTS realtime-gateway__relay-user-status-message-changed evt.user.status-message-changed.v1 identity organization
 '
 # What `nats consumer next` prints of a delivery: the attempt, the consumer and stream sequences.
 readonly DELIVERY='tries: ([0-9]+) / cons seq: ([0-9]+) / str seq: ([0-9]+)'

@@ -186,20 +186,39 @@ browser follows in a signed URL. They differ on a workstation only (`http://gara
 ### Realtime relays
 
 The realtime gateway always relays the session, member, space, list, task and comment events through
-the consumers its NATS user is granted ([messaging](messaging.md#consumers)). Two switches start the
+the consumers its NATS user is granted ([messaging](messaging.md#consumers)). Four switches start the
 other relays, each once the broker grants their durables, which it does in every environment:
 
-| Variable                            | Starts                                                                                  | Definition default | Locally |
-| ----------------------------------- | --------------------------------------------------------------------------------------- | ------------------ | ------- |
-| `REALTIME_GIT_RELAYS_ENABLED`       | the seven Git branch, pull request, link update and checks relays (`git.links-changed`) | `false`            | `true`  |
-| `REALTIME_PERSONAL_NOTICES_ENABLED` | the inbox and reminder notices (`notification.created`, `reminder.due`)                 | `false`            | `true`  |
+| Variable                                 | Starts                                                                                          | Definition default | Locally | Hosted                        |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------ | ------- | ----------------------------- |
+| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`   | the ownership transfer invalidation (`organization.ownership-transferred`), which gates sockets | `false`            | unset   | not yet (see below)           |
+| `REALTIME_GIT_RELAYS_ENABLED`            | the seven Git branch, pull request, link update and checks relays (`git.links-changed`)         | `false`            | `true`  | optional                      |
+| `REALTIME_PERSONAL_NOTICES_ENABLED`      | the inbox and reminder notices (`notification.created`, `reminder.due`)                         | `false`            | `true`  | optional                      |
+| `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` | the status message notices (`user.status-message-changed`, `member.status-message-changed`)     | `false`            | `true`  | optional, once its needs hold |
 
-The gateway's `deploy/compose.yaml` declares both as `${<VARIABLE>:-false}`, so a hosted environment
-runs without them until it sets the variable: no host needs anything new. To enable one in an
-environment, once the gateway release that has the relay runs there, add `<VARIABLE>=true` to its
-`secrets.sops.env` (edited with `sops`, like any setting specific to the environment); once the
-agent applies that commit, Compose recreates the gateway with it. Remove the line, or set `false`,
-to stop the relay: its durable stays on the broker until an operator removes it.
+The gateway's `deploy/compose.yaml` declares each as `${<VARIABLE>:-false}`, so a hosted environment
+runs without them until it sets the variable. To enable one in an environment, once the gateway
+release that has the relay runs there, add `<VARIABLE>=true` to its `secrets.sops.env` (edited with
+`sops`, like any setting specific to the environment); once the agent applies that commit, Compose
+recreates the gateway with it. Remove the line, or set `false`, to stop an optional relay: its
+durable stays on the broker until an operator removes it.
+
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` stays off everywhere for now, locally included. Its durable,
+`realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37), is an
+authorization invalidation: while the switch is on, the gateway admits sockets only if
+`REALTIME_AUTHORIZATION_ADVISORIES` watches it, and `compose/nats/ensure-streams.sh` does not list it
+yet. The broker already grants the durable; enabling it is a
+[later step](messaging.md#adding-the-ownership-transfer-invalidation) taken once the gateway checks
+its latch in the covers mode of `@cadenway/nest-messaging`: the latch subjects first, then this
+switch in each environment's `secrets.sops.env`. It must be on wherever organization-service accepts
+transfers of ownership, which it does not yet.
+
+`REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` starts the status message relay of the gateway, whose
+durable starts at new facts. Enable it in an environment only once every gateway replica there runs
+a release with it (cadenway-realtime-gateway#35 or later) and organization-service serves
+`GET /internal/v1/users/{userId}/memberships` there (cadenway-organization-service#55 or later):
+the relay signs that call as `realtime-gateway`, which organization-service already trusts.
+identity-service publishes `evt.user.status-message-changed.v1` under its `evt.user.>` grant.
 
 `@cadenway/nest-messaging` creates a missing durable from the start of `EVENTS`, which keeps seven
 days: the first start of a relay in an environment sends the notices of the events still stored to
