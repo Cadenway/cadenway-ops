@@ -33,6 +33,7 @@ const ISSUERS = [
   'SEARCH_SERVICE',
   'NOTIFICATION_SERVICE',
   'BILLING_SERVICE',
+  'STORAGE_SERVICE',
 ];
 
 // Independent workstation keys; these remain stable across subsequent runs.
