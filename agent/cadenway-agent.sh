@@ -266,24 +266,46 @@ roll_out() {
 
 # The retry record of a deployable's migrations, "<attempts> <not before, epoch seconds>
 # <fingerprint>", belongs to one desired state: a changed fingerprint starts with a full budget, as
-# does every migration after a failed commit. Prints the attempts made and the time before
-# which the next one waits, "0 0" without a record for this desired state.
+# does every migration after a failed commit. Prints the attempts made, the time before which the
+# next one waits and whether the record is sound: "0 0 ok" without a record for this desired state.
+# A record that exists but cannot be read or parsed counts as exhausted, "<MIGRATION_ATTEMPTS - 1>
+# 0 corrupt": one last attempt, never a fresh budget, so lost state cannot make retries unbounded.
+# Numbers are decimal without a leading zero, which Bash arithmetic would read as octal.
 # Arguments: environment, service, desired fingerprint.
 migration_retry_state() {
-  local attempts=0 not_before=0 retry_for=''
-  read -r attempts not_before retry_for < <(read_state "$STATE_DIR/$1/migration-retries/$2") || true
-  if [[ $retry_for == "$3" && $attempts =~ ^[0-9]+$ && $not_before =~ ^[0-9]+$ ]]; then
-    printf '%s %s\n' "$attempts" "$not_before"
+  local file=$STATE_DIR/$1/migration-retries/$2 record
+  if [[ ! -e $file && ! -L $file ]]; then
+    printf '0 0 ok\n'
+    return
+  fi
+  record=$(cat "$file" 2>/dev/null) || record=''
+  if [[ ! $record =~ ^(0|[1-9][0-9]{0,2})\ (0|[1-9][0-9]{0,11})\ ([0-9a-f]+\ [0-9a-f]+)$ ]]; then
+    printf '%s 0 corrupt\n' "$((MIGRATION_ATTEMPTS - 1))"
+  elif [[ ${BASH_REMATCH[3]} == "$3" ]]; then
+    printf '%s %s ok\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   else
-    printf '0 0\n'
+    printf '0 0 ok\n'
+  fi
+}
+
+# Saves the retry record of a deployable's migrations atomically: a crash or a full disk leaves the
+# previous record or the new one, never a truncated one. Fails when the record cannot be saved.
+# Arguments: record file, attempts, not before, fingerprint.
+save_migration_retry() {
+  local file=$1 tmp
+  mkdir -p "${file%/*}" || return 1
+  tmp=$(mktemp "${file%/*}/.${file##*/}.XXXXXX") || return 1
+  if ! printf '%s %s %s\n' "$2" "$3" "$4" >"$tmp" || ! mv -f "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 1
   fi
 }
 
 # Succeeds, and says so, while the next migration attempt of a deployable has to wait.
 # Arguments: environment, service, desired fingerprint.
 migration_waits() {
-  local attempts not_before now
-  read -r attempts not_before < <(migration_retry_state "$1" "$2" "$3")
+  local attempts not_before _ now
+  read -r attempts not_before _ < <(migration_retry_state "$1" "$2" "$3")
   printf -v now '%(%s)T' -1
   ((now < not_before)) || return 1
   log "$1/$2: migration attempt $((attempts + 1)) of $MIGRATION_ATTEMPTS in $((not_before - now)) s; the running version, if any, keeps serving"
@@ -292,11 +314,15 @@ migration_waits() {
 # Runs the migrations of a deployable under the retry contract of MIGRATION_ATTEMPTS.
 # Arguments: environment, service, desired fingerprint.
 # Returns 0 once migrated; TRANSIENT after an attempt that exited with TRANSIENT while attempts are
-# left; 1 on any other failure or when no attempt is left.
+# left and the retry record is saved; 1 on any other failure, when no attempt is left or when the
+# retry record cannot be saved.
 migrate_with_retries() {
-  local env=$1 service=$2 desired=$3 retry attempts _ now code=0 delay
+  local env=$1 service=$2 desired=$3 retry attempts _ soundness now code=0 delay
   retry=$STATE_DIR/$env/migration-retries/$service
-  read -r attempts _ < <(migration_retry_state "$env" "$service" "$desired")
+  read -r attempts _ soundness < <(migration_retry_state "$env" "$service" "$desired")
+  if [[ $soundness != ok ]]; then
+    notify "cadenway $env: the migration retry record of $service cannot be read; counted as exhausted, one last attempt"
+  fi
   migrate "$env" "$service" || code=$?
   if ((code == 0)); then
     rm -f "$retry"
@@ -316,8 +342,12 @@ migrate_with_retries() {
   # Doubled after each attempt, up to 16 times the first delay.
   delay=$((MIGRATION_RETRY_DELAY << (attempts < 5 ? attempts - 1 : 4)))
   printf -v now '%(%s)T' -1
-  mkdir -p "${retry%/*}"
-  printf '%s %s %s\n' "$attempts" "$((now + delay))" "$desired" >"$retry"
+  # Without a durable count the next attempt would start from zero: fail now rather than retry
+  # without a bound.
+  if ! save_migration_retry "$retry" "$attempts" "$((now + delay))" "$desired"; then
+    notify "cadenway $env: the migrations of $service failed temporarily (exit $TRANSIENT), but the retry state cannot be saved in ${retry%/*}; failing instead of retrying"
+    return 1
+  fi
   log "$env/$service: the migrations failed temporarily (exit $TRANSIENT), attempt $attempts of $MIGRATION_ATTEMPTS; retrying the same image in $delay s, the running version, if any, keeps serving"
   return "$TRANSIENT"
 }
@@ -653,8 +683,9 @@ apply_environment() {
 
 main() {
   local commit env status=0
-  if [[ ! $MIGRATION_ATTEMPTS =~ ^[1-9][0-9]{0,2}$ || ! $MIGRATION_RETRY_DELAY =~ ^[0-9]{1,6}$ ]]; then
-    log 'CADENWAY_MIGRATION_ATTEMPTS must be 1 to 999 and CADENWAY_MIGRATION_RETRY_DELAY 0 to 999999 s'
+  # Decimal without a leading zero: Bash arithmetic reads 010 as 8 and refuses 08.
+  if [[ ! $MIGRATION_ATTEMPTS =~ ^[1-9][0-9]{0,2}$ || ! $MIGRATION_RETRY_DELAY =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+    log 'CADENWAY_MIGRATION_ATTEMPTS must be 1 to 999 and CADENWAY_MIGRATION_RETRY_DELAY 0 to 999999 s, in decimal without a leading zero'
     exit 1
   fi
   exec 9>"$LOCK_FILE"

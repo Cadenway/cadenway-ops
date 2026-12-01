@@ -8,7 +8,8 @@
 # that misses it refused. Companion cases cover activation and scaling, failure isolation,
 # rollback to a definition with only the owner, and validation of process settings. A migration
 # that exits with 75 is retried with backoff, then applied; one that keeps exiting with 75 fails
-# once its attempts run out; one that exits with 1 fails at once.
+# once its attempts run out; one that exits with 1 fails at once. A retry that cannot be saved fails,
+# a corrupt retry record counts as exhausted, and retry settings with a leading zero are refused.
 #
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/agent:/agent:ro" \
 #     docker:28.5.2-cli sh -c "apk add --no-cache bash >/dev/null && bash /agent/tests/e2e.sh"
@@ -550,6 +551,46 @@ run_agent
 check 'failed on the first attempt' 'head_is failed && [[ $OUT == *"gated-service: the migrations failed (exit 1)"* ]]'
 check 'not retried' '[[ $OUT != *"retrying the same image"* && -z $(retry_record) ]]'
 check 'the previous container still serves' '[[ $(gated | cut -d" " -f1) == "$GATED" ]]'
+
+RETRIES=/var/lib/cadenway-agent/test/migration-retries
+echo '=== 26. a retry that cannot be saved: failed, never retried without a bound'
+write_gated fourth
+gate 75
+# A file where the directory of the records goes: root ignores permissions, but not this.
+rm -rf "$RETRIES" && touch "$RETRIES"
+commit 'change gated-service while the retry state cannot be written'
+run_agent
+check 'failed at once' 'head_is failed && [[ $OUT == *"the retry state cannot be saved"* ]]'
+check 'not retried' '[[ $OUT != *"retrying the same image"* ]]'
+check 'the previous container serves on' '[[ $(gated | cut -d" " -f1) == "$GATED" ]]'
+check 'no temporary record left' '[[ ! -d $RETRIES || -z $(ls -A "$RETRIES") ]]'
+
+echo '=== 27. a corrupt retry record counts as exhausted, never as a fresh budget'
+write_gated fifth
+mkdir -p "$RETRIES" && echo 'garbage' >"$RETRIES/gated-service"
+commit 'change gated-service with a corrupt retry record'
+run_agent
+check 'one last attempt, then failed' 'head_is failed && [[ $OUT == *"counted as exhausted"* && $OUT == *"gated migration exits 75"* && $OUT == *"no attempt left"* ]]'
+check 'not retried' '[[ $OUT != *"retrying the same image"* ]]'
+write_gated sixth
+gate 0
+# Leading zeros would be octal to Bash arithmetic; 08 would abort the run.
+mkdir -p "$RETRIES" && echo '08 09 abc def' >"$RETRIES/gated-service"
+commit 'change gated-service with a retry record in octal-looking numbers'
+run_agent
+check 'the last attempt can still succeed' 'head_is applied && [[ $OUT == *"counted as exhausted"* && $OUT == *"gated migration exits 0"* ]]'
+check 'the corrupt record is gone' '[[ -z $(retry_record) ]]'
+
+echo '=== 28. settings with a leading zero: refused, never read as octal'
+agent_settings 3 08
+run_agent
+check 'a delay of 08 refused' '[[ $RESULT != 0 && $OUT == *"without a leading zero"* ]]'
+agent_settings 03 1
+run_agent
+check 'attempts of 03 refused' '[[ $RESULT != 0 && $OUT == *"without a leading zero"* ]]'
+agent_settings 3 1
+run_agent
+check 'decimal settings accepted' '[[ $RESULT == 0 ]] && head_is applied'
 
 echo '=== cleanup'
 docker compose -p cadenway-test down -v --remove-orphans >/dev/null 2>&1 || true

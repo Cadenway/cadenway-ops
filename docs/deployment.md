@@ -56,6 +56,11 @@ cannot finish does not hold its service back for hours. When the attempts run ou
 like any other: notified, not retried, and the next commit, or a fingerprint change of the service,
 starts with a full budget. A service must not exit with 75 for a failure that a rerun cannot fix.
 
+The count lives in `/var/lib/cadenway-agent/<env>/migration-retries/<service>`, written atomically.
+The agent never lets lost state reset it: when it cannot save the count (full or read-only disk),
+the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
+last. Both are notified.
+
 Rollback: run the service's **Deploy** workflow by hand with the previous version. It writes the
 older definition and version through the same path, staging then production. A newer deploy replaces
 a production deploy still waiting for its approval.
