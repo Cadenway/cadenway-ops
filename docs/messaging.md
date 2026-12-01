@@ -311,9 +311,8 @@ advisory. Changes to either durable list require the same
 The realtime gateway starts its ownership transfer consumer, its seven Git consumers, its two
 personal notice consumers and its status message consumer only when its
 [relay switches](service-environment.md#realtime-relays) are on; the grant is there in every
-environment either way, and a consumer it does not start uses none of it. Its fourteen
-invalidation consumers, the ownership transfer one included, also feed the
-[realtime latch](#realtime-authorization-advisories).
+environment either way, and a consumer it does not start uses none of it. Its thirteen
+invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories).
 
 ### Adding a consumer
 
@@ -382,7 +381,7 @@ publishes and consumes the events a service lists in `restrictedEvents` on `rest
 | `EVENTS`                            | `evt.>`              | 7 days       | 1 GiB     | Every event                                                                                                       |
 | `EVENTS_RESTRICTED`                 | `restricted.>`       | 1 hour       | 64 MiB    | The restricted events                                                                                             |
 | `EVENTS_DLQ`                        | `dlq.>`              | 30 days      | 256 MiB   | Messages a consumer gave up on (dead letters)                                                                     |
-| `REALTIME_AUTHORIZATION_ADVISORIES` | 28 advisory subjects | until purged | 1 message | The last authorization invalidation the realtime gateway gave up on ([latch](#realtime-authorization-advisories)) |
+| `REALTIME_AUTHORIZATION_ADVISORIES` | 26 advisory subjects | until purged | 1 message | The last authorization invalidation the realtime gateway gave up on ([latch](#realtime-authorization-advisories)) |
 | `SEARCH_REBUILD_ADVISORIES`         | 58 advisory subjects | until purged | 1 message | Last Search source consumer advisory ([latch](#rebuild-advisories))                                               |
 | `BILLING_REBUILD_ADVISORIES`        | 12 advisory subjects | until purged | 1 message | Last Billing usage consumer advisory ([latch](#rebuild-advisories))                                               |
 
@@ -433,10 +432,10 @@ docker compose exec nats-streams nats stream view EVENTS_DLQ
 ## Realtime authorization advisories
 
 The realtime gateway closes or re-checks a socket whose session, membership or room visibility an
-event invalidates. When one of its fourteen invalidation consumers gives a message up, after its
+event invalidates. When one of its thirteen invalidation consumers gives a message up, after its
 last delivery or on a terminate, a socket could keep a right it lost. The server then publishes an
 advisory, `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.EVENTS.<consumer>` or `MSG_TERMINATED`, and
-the stream `REALTIME_AUTHORIZATION_ADVISORIES` captures those 28 subjects: it keeps one message,
+the stream `REALTIME_AUTHORIZATION_ADVISORIES` captures those 26 subjects: it keeps one message,
 the last, with no age or size limit.
 
 Each replica of the gateway reads the stream information, its user's only right on the stream,
@@ -485,13 +484,9 @@ and its consumers too starts the latch empty, like a new environment.
 
 ### Changing the invalidation consumers
 
-The script lists the fourteen invalidation consumers, the `relayInvalidationHandlers` of the
-gateway and, since its ownership transfer release, its `organizationInvalidationHandlers`
-(`relay-organization-ownership-transferred`), and the check of the kit requires the latch subjects
-to be exactly theirs: a running release whose list differs refuses every socket. The gateway counts
-the ownership transfer durable in its list only while `REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is
-true, so every environment runs a gateway release that has it, with the
-[switch](service-environment.md#realtime-relays) on. A change to that list is therefore a cutover, not
+The script lists the thirteen invalidation consumers, the `relayInvalidationHandlers` of the
+gateway, and the check of the kit requires the latch subjects to be exactly theirs: a running
+release whose list differs refuses every socket. A change to that list is therefore a cutover, not
 an addition. Grant any new consumer first, keeping the old list. The latch list is one declaration
 for every environment, while the gateway release reaches staging and then production separately:
 whenever the new list is merged, the environments whose gateway runs the other list refuse

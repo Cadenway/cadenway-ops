@@ -23,17 +23,14 @@ readonly READY=/tmp/streams-ready
 readonly CHECK_INTERVAL=60
 readonly RETRY_INTERVAL=5
 # Durables of cadenway-realtime-gateway that invalidate the authorization of a socket, as its
-# relayInvalidationHandlers name them (src/modules/relays/presentation/messaging/handlers/relay/),
-# plus organizationInvalidationHandlers (handlers/organization/), which gate admission only while
-# REALTIME_OWNERSHIP_TRANSFERS_ENABLED is true: every environment runs the gateway with it on.
+# relayInvalidationHandlers name them (src/modules/relays/presentation/messaging/handlers/relay/).
 # The gateway admits no socket unless REALTIME_AUTHORIZATION_ADVISORIES captures exactly their
 # terminal advisories: a handler added, renamed or removed there changes this list, like its grant
 # in nats-server.conf, before the release that changes it.
 readonly REALTIME_INVALIDATION_DURABLES='relay-session-revoked relay-session-organization-changed
   relay-member-removed relay-member-role-changed relay-space-updated relay-space-access-changed
   relay-space-access-republished relay-space-deleted relay-list-access-changed relay-list-deleted
-  relay-task-trashed relay-task-purged relay-task-updated
-  relay-organization-ownership-transferred'
+  relay-task-trashed relay-task-purged relay-task-updated'
 
 # searchSourceHandlerNames in cadenway-search-service's search-source-events.handler.ts. Changes
 # require the same coordinated cutover as the consumer grants and the realtime latch subjects.
