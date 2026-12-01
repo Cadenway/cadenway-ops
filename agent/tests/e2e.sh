@@ -6,7 +6,10 @@
 # first container (removed), a concurrent run that leaves the running one alone, and the migrator
 # URL of a database given to the migration container only, never on a command line, with a commit
 # that misses it refused. Companion cases cover activation and scaling, failure isolation,
-# rollback to a definition with only the owner, and validation of process settings.
+# rollback to a definition with only the owner, and validation of process settings. A migration
+# that exits with 75 is retried with backoff, then applied; one that keeps exiting with 75 fails
+# once its attempts run out; one that exits with 1 fails at once. A retry that cannot be saved fails,
+# a corrupt retry record counts as exhausted, and retry settings with a leading zero are refused.
 #
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/agent:/agent:ro" \
 #     docker:28.5.2-cli sh -c "apk add --no-cache bash >/dev/null && bash /agent/tests/e2e.sh"
@@ -201,9 +204,9 @@ commit 'release other-service with a missing image'
 run_agent
 check 'not applied' '! head_is applied'
 check 'not recorded as failed' '! head_is failed'
-check 'retrying noted once' 'head_is retrying && [[ $OUT == *"retrying every minute"* ]]'
+check 'retrying noted once' 'head_is retrying && [[ $OUT == *"not fully applied"* ]]'
 run_agent
-check 'said once' '[[ $OUT != *"retrying every minute"* ]]'
+check 'said once' '[[ $OUT != *"not fully applied"* ]]'
 check 'web still serving' '[[ $(web | wc -l) == 1 ]]'
 
 echo '=== 10. unhealthy first container: removed, not left looking applied'
@@ -458,7 +461,139 @@ commit 'add an unsupported process setting'
 run_agent
 check 'unsupported setting refused before any replacement' 'head_is failed && [[ $(task_id) == "$TASK" && -z $(relay_ids) && $OUT == *"invalid process settings"* ]]'
 
+# gated-service has no database. Its stand-in migration exits with the status written in a volume
+# the test controls, so the desired state, and the fingerprint, stay the same between attempts.
+readonly GATE=cadenway-test-migration-gate
+docker volume create "$GATE" >/dev/null
+gate() { docker run --rm -v "$GATE:/gate" busybox:1.37.0 sh -c "echo $1 >/gate/exit"; }
+write_gated() {
+  cat >"$S/gated-service.yaml" <<EOF
+services:
+  gated-service:
+    image: busybox:\${GATED_SERVICE_VERSION}
+    command: ['sleep', 'infinity']
+    configs:
+      - { source: gated-migrate, target: /dist/migrate.js }
+      - { source: gated-node, target: /usr/local/bin/node, mode: 0555 }
+    volumes:
+      - gate:/gate:ro
+    healthcheck: { test: ['CMD', 'true'], interval: 2s, retries: 2, start_period: 1s }
+    networks: [internal]
+configs:
+  gated-migrate:
+    content: '$1'
+  gated-node:
+    content: |
+      #!/bin/sh
+      code=\$\$(cat /gate/exit)
+      printf 'gated migration exits %s\n' "\$\$code"
+      exit "\$\$code"
+volumes:
+  gate:
+    name: $GATE
+    external: true
+networks:
+  internal: {}
+EOF
+}
+gated() { containers gated-service; }
+retry_record() { cat /var/lib/cadenway-agent/test/migration-retries/gated-service 2>/dev/null; }
+agent_settings() {
+  sed -i '/^CADENWAY_MIGRATION_/d' /etc/cadenway/agent.env
+  printf 'CADENWAY_MIGRATION_ATTEMPTS=%s\nCADENWAY_MIGRATION_RETRY_DELAY=%s\n' "$1" "$2" >>/etc/cadenway/agent.env
+}
+
+echo '=== 23. a migration that exits with 75: retried with backoff, then applied'
+write_task absent true true
+task_settings legacy 0
+echo '  - ${CADENWAY_SERVICES:-../environments/test/services}/gated-service.yaml' >>"$R/compose/compose.yaml"
+echo 'GATED_SERVICE_VERSION=1.37.0' >>"$R/environments/test/versions.env"
+write_gated first
+gate 75
+agent_settings 3 15
+commit 'release gated-service while its migration cannot take its locks'
+run_agent
+check 'not applied, not failed' '! head_is applied && ! head_is failed && head_is retrying'
+check 'the first attempt is logged with its delay' '[[ $OUT == *"gated migration exits 75"* && $OUT == *"attempt 1 of 3; retrying the same image in 15 s"* ]]'
+check 'no gated container started' '[[ -z $(gated) ]]'
+check 'the other services are untouched' '[[ $(task_id) == "$TASK" && $(web | wc -l) == 1 ]]'
+run_agent
+check 'the next tick waits for the delay' '[[ $OUT == *"gated-service: migration attempt 2 of 3 in "* && $OUT != *"gated migration exits"* ]]'
+check 'still retrying, not failed' 'head_is retrying && ! head_is failed'
+gate 0
+sleep 15
+run_agent
+check 'applied once the migration succeeds' 'head_is applied && [[ $(gated | wc -l) == 1 && $OUT == *"gated migration exits 0"* ]]'
+check 'the retry record is gone' '[[ -z $(retry_record) ]]'
+GATED=$(gated | cut -d' ' -f1)
+
+echo '=== 24. a migration that keeps exiting with 75: failed once its attempts run out'
+write_gated second
+gate 75
+agent_settings 3 1
+commit 'change gated-service while its migration still cannot take its locks'
+run_agent
+check 'first attempt retried' 'head_is retrying && [[ $OUT == *"attempt 1 of 3; retrying the same image in 1 s"* ]]'
+sleep 2
+run_agent
+check 'second attempt waits twice as long' 'head_is retrying && [[ $OUT == *"attempt 2 of 3; retrying the same image in 2 s"* ]]'
+sleep 3
+run_agent
+check 'the last attempt fails the commit' 'head_is failed && [[ $OUT == *"failed temporarily (exit 75) 3 times; no attempt left"* ]]'
+check 'the previous container keeps serving' '[[ $(gated | wc -l) == 1 && $(gated | cut -d" " -f1) == "$GATED" ]]'
+check 'the retry record is cleared for the next commit' '[[ -z $(retry_record) ]]'
+
+echo '=== 25. a migration that exits with 1: failed at once'
+write_gated third
+gate 1
+commit 'change gated-service with a broken migration'
+run_agent
+check 'failed on the first attempt' 'head_is failed && [[ $OUT == *"gated-service: the migrations failed (exit 1)"* ]]'
+check 'not retried' '[[ $OUT != *"retrying the same image"* && -z $(retry_record) ]]'
+check 'the previous container still serves' '[[ $(gated | cut -d" " -f1) == "$GATED" ]]'
+
+RETRIES=/var/lib/cadenway-agent/test/migration-retries
+echo '=== 26. a retry that cannot be saved: failed, never retried without a bound'
+write_gated fourth
+gate 75
+# A file where the directory of the records goes: root ignores permissions, but not this.
+rm -rf "$RETRIES" && touch "$RETRIES"
+commit 'change gated-service while the retry state cannot be written'
+run_agent
+check 'failed at once' 'head_is failed && [[ $OUT == *"the retry state cannot be saved"* ]]'
+check 'not retried' '[[ $OUT != *"retrying the same image"* ]]'
+check 'the previous container serves on' '[[ $(gated | cut -d" " -f1) == "$GATED" ]]'
+check 'no temporary record left' '[[ ! -d $RETRIES || -z $(ls -A "$RETRIES") ]]'
+
+echo '=== 27. a corrupt retry record counts as exhausted, never as a fresh budget'
+write_gated fifth
+mkdir -p "$RETRIES" && echo 'garbage' >"$RETRIES/gated-service"
+commit 'change gated-service with a corrupt retry record'
+run_agent
+check 'one last attempt, then failed' 'head_is failed && [[ $OUT == *"counted as exhausted"* && $OUT == *"gated migration exits 75"* && $OUT == *"no attempt left"* ]]'
+check 'not retried' '[[ $OUT != *"retrying the same image"* ]]'
+write_gated sixth
+gate 0
+# Leading zeros would be octal to Bash arithmetic; 08 would abort the run.
+mkdir -p "$RETRIES" && echo '08 09 abc def' >"$RETRIES/gated-service"
+commit 'change gated-service with a retry record in octal-looking numbers'
+run_agent
+check 'the last attempt can still succeed' 'head_is applied && [[ $OUT == *"counted as exhausted"* && $OUT == *"gated migration exits 0"* ]]'
+check 'the corrupt record is gone' '[[ -z $(retry_record) ]]'
+
+echo '=== 28. settings with a leading zero: refused, never read as octal'
+agent_settings 3 08
+run_agent
+check 'a delay of 08 refused' '[[ $RESULT != 0 && $OUT == *"without a leading zero"* ]]'
+agent_settings 03 1
+run_agent
+check 'attempts of 03 refused' '[[ $RESULT != 0 && $OUT == *"without a leading zero"* ]]'
+agent_settings 3 1
+run_agent
+check 'decimal settings accepted' '[[ $RESULT == 0 ]] && head_is applied'
+
 echo '=== cleanup'
 docker compose -p cadenway-test down -v --remove-orphans >/dev/null 2>&1 || true
+docker volume rm -f "$GATE" >/dev/null 2>&1 || true
 docker compose -p cadenway-edge -f /opt/cadenway/edge/compose/edge.yaml down -v >/dev/null 2>&1 || true
 exit $FAILED

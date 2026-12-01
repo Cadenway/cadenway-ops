@@ -29,10 +29,37 @@
      missing variable, secrets this host cannot decrypt): the old containers keep serving, the commit
      is not retried, the next commit is;
    - **retrying** when the cause is transient (image not pullable yet, registry login, infrastructure
-     slow to start, edge network missing): tried again every minute, said once. Other services of the
-     environment still deploy.
+     slow to start, edge network missing, a migration that exits with 75): tried again on the next
+     ticks, said once. Other services of the environment still deploy.
 
 Nothing connects to a host to deploy: the host pulls with a read-only deploy key.
+
+### Migration exit codes
+
+The exit status of a service's migration container (`node dist/migrate.js`) is a contract between
+the service and the agent. It applies to every service with migrations:
+
+| Exit | Meaning                                                                                       | The agent                                                                       |
+| ---- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 0    | Migrated                                                                                      | starts the new version                                                          |
+| 75   | Transient (`EX_TEMPFAIL`), for example lock waits ran out: retry as is, every step idempotent | runs the same image again for the same desired state, with backoff, up to a cap |
+| 1    | Anything else, and any other nonzero status: fix the cause first                              | fails the commit at once                                                        |
+
+While a migration that exited with 75 waits for its next attempt, the running version keeps serving,
+the commit is neither applied nor failed, and each tick logs the attempt and its delay
+(`journalctl -u cadenway-agent`). The first retry waits 60 s, each next one twice as long, up to 16
+times the first; six attempts in all, so about half an hour from the first to the last. These are
+the agent's defaults (`CADENWAY_MIGRATION_RETRY_DELAY`, `CADENWAY_MIGRATION_ATTEMPTS`); the end to
+end test lowers them, the Ansible role does not set them. Long enough
+for a nightly dump or a long transaction to release its locks, short enough that a migration that
+cannot finish does not hold its service back for hours. When the attempts run out, the commit fails
+like any other: notified, not retried, and the next commit, or a fingerprint change of the service,
+starts with a full budget. A service must not exit with 75 for a failure that a rerun cannot fix.
+
+The count lives in `/var/lib/cadenway-agent/<env>/migration-retries/<service>`, written atomically.
+The agent never lets lost state reset it: when it cannot save the count (full or read-only disk),
+the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
+last. Both are notified.
 
 Rollback: run the service's **Deploy** workflow by hand with the previous version. It writes the
 older definition and version through the same path, staging then production. A newer deploy replaces
@@ -137,6 +164,8 @@ replays events, search-service rebuilds its index, Let's Encrypt issues certific
 - During a rollout the internal Docker DNS already resolves the service name to the new container
   while it starts; Traefik only routes to healthy containers.
 - The agent checks a failed commit once. To retry it unchanged, delete
-  `/var/lib/cadenway-agent/<env>/failed` on the host.
+  `/var/lib/cadenway-agent/<env>/failed` on the host. To retry a migration that exited with 75
+  before its delay ends, delete `/var/lib/cadenway-agent/<env>/migration-retries/<service>`: the
+  next tick runs it with a full budget.
 - A secret value cannot contain a single quote (`'`): env files carry values literally between
   single quotes. The agent refuses such a commit and says which variable.

@@ -8,5 +8,8 @@
    container is removed. The agent reaches a host only through `ansible/playbooks/setup.yml`.
 5. Outcome: **applied**; **failed** (desired state wrong: kept old instances, worktree back to the
    applied commit, never retried); **retrying** (exit 75: registry, network, start-up; every tick,
-   notified once). Notifications carry environment, commit, duration, result; the webhook URL never
+   notified once). A migration container that exits with 75 is retried as is with backoff
+   (`CADENWAY_MIGRATION_RETRY_DELAY`, doubled, `CADENWAY_MIGRATION_ATTEMPTS` in all, state in
+   `migration-retries/<service>`), then fails the commit; any other nonzero exit fails it at once
+   ([migration exit codes](../../../../docs/deployment.md#migration-exit-codes)). Notifications carry environment, commit, duration, result; the webhook URL never
    appears in a process argument.
