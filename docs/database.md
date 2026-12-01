@@ -94,6 +94,13 @@ every query queued behind it, so it fails. A migrator that exits with 75 once it
 is run again by the agent, with backoff; any other failure fails the commit (see
 [migration exit codes](deployment.md#migration-exit-codes)).
 
+`organization_app` also gets `lc_messages = 'C'`: organization-service tells a statement timeout
+from an explicit cancel, both SQLSTATE `57014`, by PostgreSQL's English message
+(`canceling statement due to statement timeout`), so its server messages stay untranslated whatever
+the locale of the cluster. Only a superuser sets `lc_messages`, so the application role cannot
+change it. Under another language the service fails safe: the cancellation stays an internal error.
+On an existing volume, the next run of the init script applies it.
+
 The roles carry no connection limit. Each service opens a pool of 5 connections and, with jobs, 2
 more; PostgreSQL keeps its default of 100.
 

@@ -2,7 +2,8 @@
 # End-to-end test of compose/postgres/init against the PostgreSQL of compose/infra.yaml, with the
 # local values of compose/.env.example. Covers: the two roles of a service and their passwords, an
 # application role that cannot change the structure, row-level security applied to it, a service
-# kept out of the other databases, the timeouts of each role, a second run that changes nothing, a
+# kept out of the other databases, the timeouts of each role, the untranslated server messages of
+# organization, a second run that changes nothing, a
 # rotated password, and a volume created with the former single role brought up to date.
 #
 #   bash compose/tests/postgres-roles.sh
@@ -135,6 +136,12 @@ OUT=$(as task_migrator task_migrator task -c 'SHOW statement_timeout' -c 'SHOW l
 check 'migrator' '[[ $OUT == "15min 5s 1min " ]]'
 OUT=$(as task_app task_app task -c 'SET statement_timeout = 200' -c 'SELECT pg_sleep(2)') || true
 check 'a statement past its timeout is cancelled' '[[ $OUT == *"statement timeout"* ]]'
+OUT=$(as organization_app organization_app organization -c 'SHOW lc_messages')
+check 'organization reads server messages untranslated' '[[ $OUT == C ]]'
+OUT=$(as organization_app organization_app organization -c 'SET statement_timeout = 200' \
+  -c 'SELECT pg_sleep(2)') || true
+check 'and tells a statement timeout by its English message' \
+  '[[ $OUT == *"canceling statement due to statement timeout"* ]]'
 
 echo '=== 6. a second run changes nothing; a rotated password is applied'
 OUT=$(run_init) || OUT="failed: $OUT"
