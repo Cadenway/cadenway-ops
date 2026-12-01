@@ -172,7 +172,7 @@ for (const name of Object.keys(services)) {
 // These variables are required by the current service definitions and local features.
 const required = {
   'api-gateway': ['FEDERATED_CONTINUATION_URL'],
-  'realtime-gateway': ['REALTIME_PAGED_RECIPIENTS_ENABLED'],
+  'realtime-gateway': ['REALTIME_PAGED_RECIPIENTS_ENABLED', 'REALTIME_OWNERSHIP_TRANSFERS_ENABLED'],
   'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED'],
   'billing-service': ['BILLING_USAGE_ENABLED'],
@@ -220,9 +220,12 @@ if (search.MEILI_URL !== 'http://meilisearch:7700' || !search.MEILI_API_KEY) fai
 const identity = services['identity-service'].environment;
 if (identity.WEBAUTHN_RP_ID !== 'app.cadenway.localhost') fail('WebAuthn relying party');
 if (identity.WEBAUTHN_ORIGINS !== 'http://app.cadenway.localhost') fail('WebAuthn origins');
+// nats/ensure-streams.sh latches the ownership transfer durable: the gateway admits sockets only
+// with the switch on.
+if (services['realtime-gateway'].environment.REALTIME_OWNERSHIP_TRANSFERS_ENABLED !== 'true') fail('realtime ownership transfers');
 console.log('wired');
 JS
 ) || true
-check 'trusted issuers, private keys, addresses, SMTP, S3, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
+check 'trusted issuers, private keys, addresses, SMTP, S3, Meilisearch, WebAuthn and realtime switches' '[[ $OUT == wired ]]'
 
 exit "$FAILED"
