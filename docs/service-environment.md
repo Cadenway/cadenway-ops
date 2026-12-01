@@ -30,14 +30,15 @@ variable is therefore released after the variable exists on the host: the secret
 Every call between backends carries a token signed by the caller with its own Ed25519 key and
 checked by the called service against the keys of the issuers it trusts.
 
-| Issuer                 | Calls                                                | Its key pair in the stack                                                          |
-| ---------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `api-gateway`          | every service                                        | `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS` |
-| `realtime-gateway`     | identity-service, organization-service, task-service | `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                     |
-| `identity-service`     | organization-service                                 | `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                     |
-| `organization-service` | identity-service                                     | `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                 |
-| `automation-service`   | task-service, notification-service                   | `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                   |
-| `integration-service`  | task-service                                         | `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                  |
+| Issuer                 | Calls                                                   | Its key pair in the stack                                                                           |
+| ---------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `api-gateway`          | every service                                           | `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`                  |
+| `realtime-gateway`     | identity-service, organization-service, task-service    | `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                      |
+| `identity-service`     | organization-service                                    | `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                      |
+| `organization-service` | identity-service                                        | `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                  |
+| `automation-service`   | task-service, notification-service                      | `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                    |
+| `integration-service`  | task-service                                            | `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                   |
+| `billing-service`      | organization-service, storage-service, identity-service | `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS` ([billing rollout](#billing-rollout)) |
 
 - `<NAME>_INTERNAL_TOKEN_PRIVATE_JWK` is one line of JSON, a secret, read by that issuer only, as
   `INTERNAL_TOKEN_PRIVATE_JWK` for gateways, automation, integration, document, search, notification and billing; identity,
@@ -240,18 +241,101 @@ service `MIGRATION_DATABASE_URL`, from the placeholders of `compose/.env.example
 `docker compose run --rm --no-deps <service> node dist/migrate.js` applies the migrations on a
 workstation: the one exception to the rule above ([database](database.md)).
 
+### Billing rollout
+
+The billing B14 rollout (new Free limits, seat decreases at renewal, Enterprise sales requests,
+the `subscription.changed.v2` audit entries) spans billing-service and four consumers. Every switch
+below is declared by its service with a default that keeps it off, so a host needs none of these
+variables to run a release; each is set, in the environment's `secrets.sops.env` (edited with
+`sops`), only at its step of the [enable order](#enable-order). The broker grants are already in
+every environment once this repository's change is applied: the `billing` user publishes
+`restricted.sales-request.submitted.v1` and reads the information of `EVENTS_RESTRICTED`,
+`notification-service__email-sales-request` and `organization-service__record-subscription-change-v2`
+are granted ([messaging](messaging.md#consumers)).
+
+| Variable                                     | Read by                                                 | Definition default | Purpose and prerequisite                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | identity-service, organization-service, storage-service | empty              | The public key of billing's internal token key. identity-service trusts billing with it for the verified address of a sales request: stage it before billing calls Identity. organization-service and storage-service trust it for billing's signed reads. |
+| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | billing-service, as `INTERNAL_TOKEN_PRIVATE_JWK`        | empty              | billing's signing key, required by `BILLING_USAGE_ENABLED` and `BILLING_SALES_REQUESTS_ENABLED`; a secret.                                                                                                                                                 |
+| `BILLING_ORGANIZATION_SERVICE_URL`           | billing-service, as `ORGANIZATION_SERVICE_URL`          | empty              | `http://organization-service:3011`, with `BILLING_USAGE_ENABLED`.                                                                                                                                                                                          |
+| `BILLING_STORAGE_SERVICE_URL`                | billing-service, as `STORAGE_SERVICE_URL`               | empty              | `http://storage-service:3015`, with `BILLING_USAGE_ENABLED`.                                                                                                                                                                                               |
+| `BILLING_IDENTITY_SERVICE_URL`               | billing-service, as `IDENTITY_SERVICE_URL`              | empty              | `http://identity-service:3010`, with `BILLING_SALES_REQUESTS_ENABLED`.                                                                                                                                                                                     |
+| `BILLING_USAGE_ENABLED`                      | billing-service                                         | `false`            | The usage projections and signed reads; required by `BILLING_NEW_FREE_LIMITS_ENABLED` and `BILLING_SALES_REQUESTS_ENABLED`.                                                                                                                                |
+| `BILLING_NEW_FREE_LIMITS_ENABLED`            | billing-service                                         | `false`            | Commits the current Free allowance (ten seats, 5 GB) and migrates the organizations still on five seats and 2 GB. See the rollback rule below.                                                                                                             |
+| `BILLING_SEAT_DECREASE_ENABLED`              | billing-service                                         | `false`            | Scheduled seat decreases, and Team seat limits equal to the billed quantity, once organization-service applies a lower Team seat limit under its seat admission lock.                                                                                      |
+| `BILLING_SALES_REQUESTS_ENABLED`             | billing-service                                         | `false`            | Accepts Enterprise sales requests and publishes `restricted.sales-request.submitted.v1`.                                                                                                                                                                   |
+| `AUDIT_LOG_SUBSCRIPTION_V2_ENABLED`          | organization-service                                    | `false`            | The audit log entries of `subscription.changed.v2`, through `organization-service__record-subscription-change-v2`, once every replica runs the release that keeps the per-organization cutover.                                                            |
+| `SALES_CONTACT_EMAIL`                        | notification-service                                    | empty              | The sales mailbox. Empty, `notification-service__email-sales-request` and its send worker do not start.                                                                                                                                                    |
+
+billing-service also declares its Stripe settings, all off or empty by default:
+`BILLING_STRIPE_WEBHOOK_MODE` (default `test`), the switches `BILLING_STRIPE_SETTLEMENT_ENABLED`,
+`BILLING_STRIPE_FREE_RETURN_ENABLED` and `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED`, the secrets
+`BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS` (up to two during a rotation) and
+`BILLING_STRIPE_INVOICE_CURSOR_KEY` (canonical base64url 32-byte key), and
+`BILLING_STRIPE_TEAM_PRICE_IDS`, `BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID`,
+`BILLING_STRIPE_TEAM_YEARLY_PRICE_ID`, `BILLING_STRIPE_CHECKOUT_PRICE_ID`,
+`BILLING_STRIPE_CHECKOUT_SUCCESS_URL`, `BILLING_STRIPE_CHECKOUT_CANCEL_URL`,
+`BILLING_STRIPE_PORTAL_CONFIGURATION_ID`, `BILLING_WEB_ORIGIN` and `BILLING_WEB_BILLING_PATH`
+(default `/organization/billing`). Their meaning is documented by billing-service's
+`.env.example`. Staging and workstations use Stripe test mode keys and prices only.
+
+`BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, the three `BILLING_*_SERVICE_URL`,
+`BILLING_USAGE_ENABLED`, `BILLING_SEAT_DECREASE_ENABLED` and `BILLING_SALES_REQUESTS_ENABLED` are
+declared by billing-service's definition on `main`, and `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`
+by those of identity-service, organization-service and storage-service;
+`BILLING_NEW_FREE_LIMITS_ENABLED`, `SALES_CONTACT_EMAIL` and
+`AUDIT_LOG_SUBSCRIPTION_V2_ENABLED` arrive with the billing, notification and organization
+releases that add them. `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, also declared by billing,
+stays empty: storage-service has no signing key yet.
+
+#### Enable order
+
+Each step needs the previous one in the environment, on every replica:
+
+1. **Broker and keys.** This repository's grants, applied by the agent (the broker restarts with
+   the new `NATS_SERVER_CONF_SHA256`). An operator adds billing's key pair to the environment's
+   secrets: only the two `BILLING_SERVICE_INTERNAL_TOKEN_*` lines of an
+   `internal-token-keys --print` run ([keys](#keys-of-staging-and-production)); identity-service,
+   organization-service and storage-service then read `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`.
+2. **New Free limits.** organization-service and storage-service releases that accept a Free
+   snapshot of ten seats and 5 GB run everywhere, and so does the billing-service release that
+   contains Cadenway/cadenway-billing-service#38 (dual Free allowance acceptance). Then, with
+   `BILLING_USAGE_ENABLED`, set `BILLING_NEW_FREE_LIMITS_ENABLED=true`, and
+   `BILLING_SEAT_DECREASE_ENABLED=true` once organization-service applies a lower Team seat limit.
+3. **Audit entries.** With the organization-service release that has the v2 audit consumer,
+   `AUDIT_LOG_SUBSCRIPTION_V2_ENABLED=true`.
+4. **Sales requests.** The notification-service release with the sales request consumer runs, with
+   `SALES_CONTACT_EMAIL` set; identity-service trusts billing (step 1). Then set
+   `BILLING_IDENTITY_SERVICE_URL` and `BILLING_SALES_REQUESTS_ENABLED=true`. Never the other way:
+   `EVENTS_RESTRICTED` keeps a message one hour, so a request published while notification does not
+   consume it is lost after that hour.
+
+Rollback. Once `BILLING_NEW_FREE_LIMITS_ENABLED` has been on in an environment, never roll
+billing-service back below the release that contains Cadenway/cadenway-billing-service#38: turning
+the switch off is the supported rollback. Once billing has migrated the Free organizations, never
+roll organization-service or storage-service back below the releases that accept the ten seat and
+5 GB Free snapshot. The other switches are turned off by removing their line or setting `false`;
+a consumer left without its switch keeps its durable on the broker until an operator removes it.
+
+`compose/compose.local.yaml` gives the local stack the same switches, off, Stripe in test mode,
+billing's key trusted by identity-service and the Identity address of billing-service;
+`compose/.env.example` lists them for a workstation that turns one on.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the
 [broker](messaging.md#secrets), `secrets.sops.env` of each environment holds:
 
-| Variable                                                                                                                                                                                                                                                                                     | Used by                          |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable |
-| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it       |
-| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                 |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service             |
-| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                  |
+| Variable                                                                                                                                                                                                                                                                                     | Used by                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                      |
+| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                            |
+| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                      |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                  |
+| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                       |
+| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout)) |
+| `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                 |
+| `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 4 of the [enable order](#enable-order)                  |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are
 edited in one place. JSON values need no quoting in the file: the agent writes each value between

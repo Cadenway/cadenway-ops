@@ -119,7 +119,7 @@ const called = {
   'document-service': ['task-service'],
   'search-service': ['task-service', 'organization-service', 'document-service', 'storage-service'],
   'notification-service': ['identity-service', 'organization-service', 'task-service'],
-  'billing-service': ['organization-service', 'storage-service'],
+  'billing-service': ['organization-service', 'storage-service', 'identity-service'],
 };
 const port = (name) => /^\d+$/.test(services[name].environment.PORT);
 const fail = (message) => {
@@ -173,13 +173,13 @@ for (const name of Object.keys(services)) {
 const required = {
   'api-gateway': ['FEDERATED_CONTINUATION_URL'],
   'realtime-gateway': ['REALTIME_PAGED_RECIPIENTS_ENABLED'],
-  'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
-  'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED'],
-  'billing-service': ['BILLING_USAGE_ENABLED'],
+  'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
+  'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED', 'AUDIT_LOG_SUBSCRIPTION_V2_ENABLED'],
+  'billing-service': ['BILLING_USAGE_ENABLED', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'BILLING_SEAT_DECREASE_ENABLED', 'BILLING_SALES_REQUESTS_ENABLED', 'BILLING_STRIPE_WEBHOOK_MODE', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED'],
   'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   'document-service': ['DOCUMENT_ACCESS_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS'],
-  'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS'],
+  'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL'],
   'automation-service': ['AUTOMATION_TASK_TRIGGERS_ENABLED', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', 'AUTOMATION_CURSOR_SIGNING_KEY'],
   'integration-service': ['GIT_WEBHOOK_RECEIVERS', 'GIT_LINK_EVENTS_ENABLED', 'GIT_LINK_PURGE_ENABLED'],
   'search-service': ['SEARCH_PALETTE_CURSOR_SECRET'],
@@ -191,11 +191,21 @@ for (const [name, variables] of Object.entries(required)) {
     : ['PORT', 'REDIS_URL', 'ALLOWED_ORIGINS'];
   for (const variable of [...common, ...variables]) {
     if (!(variable in environment) || environment[variable] == null ||
-        (environment[variable] === '' && !['FEDERATED_CONTINUATION_URL', 'SITE_CONTACT_SUPPORT_ADDRESS'].includes(variable))) {
+        (environment[variable] === '' && !['FEDERATED_CONTINUATION_URL', 'SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL'].includes(variable))) {
       fail(`${name} missing ${variable}`);
     }
   }
 }
+// The billing rollout switches stay off unless a workstation turns them on, and Stripe stays in
+// test mode (docs/service-environment.md#billing-rollout).
+for (const [name, variable] of [
+  ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED'], ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED'],
+  ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED'], ['organization-service', 'AUDIT_LOG_SUBSCRIPTION_V2_ENABLED'],
+]) {
+  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+}
+if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
+if (services['notification-service'].environment.SALES_CONTACT_EMAIL !== '') fail('sales mailbox');
 for (const [name, variable] of [
   ['organization-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['organization-service', 'BILLING_AUTHORITY_CURSOR_SECRET'],
   ['task-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['document-service', 'SEARCH_PROJECTION_CURSOR_SECRET'],
