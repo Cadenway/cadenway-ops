@@ -195,9 +195,6 @@ services:
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
-      # Not a choice: nats/ensure-streams.sh latches the ownership transfer durable, so a gateway
-      # with this switch off admits no socket (docs/service-environment.md#realtime-relays).
-      REALTIME_OWNERSHIP_TRANSFERS_ENABLED: 'true'
       REALTIME_GIT_RELAYS_ENABLED: ${REALTIME_GIT_RELAYS_ENABLED:-true}
       REALTIME_PERSONAL_NOTICES_ENABLED: ${REALTIME_PERSONAL_NOTICES_ENABLED:-true}
       REALTIME_STATUS_MESSAGE_RELAYS_ENABLED: ${REALTIME_STATUS_MESSAGE_RELAYS_ENABLED:-true}

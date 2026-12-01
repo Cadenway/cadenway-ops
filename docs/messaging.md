@@ -312,7 +312,9 @@ The realtime gateway starts its ownership transfer consumer, its seven Git consu
 personal notice consumers and its status message consumer only when its
 [relay switches](service-environment.md#realtime-relays) are on; the grant is there in every
 environment either way, and a consumer it does not start uses none of it. Its thirteen
-invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories).
+invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories); the
+ownership transfer consumer joins them in a
+[later step](#adding-the-ownership-transfer-invalidation).
 
 ### Adding a consumer
 
@@ -495,6 +497,26 @@ promote it promptly. Accepting a superset of subjects in `@cadenway/nest-messagi
 that window. A removed handler keeps its grant until no running release uses it. The same
 cutover applies to the Search and Billing rebuild advisory durable lists: a mismatched list blocks
 the corresponding proof until the service release and latch declaration agree.
+
+### Adding the ownership transfer invalidation
+
+`realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37) is
+granted, but not latched yet. The gateway counts it among its invalidation durables only while
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is on, which no environment does
+([relay switches](service-environment.md#realtime-relays)). Adding it under the exact check above
+would be the cutover just described. It waits instead for the gateway to check its latch in the
+covers mode of `@cadenway/nest-messaging`, where the latch may watch more durables than those that
+gate admission. Then, in this order:
+
+1. Add `relay-organization-ownership-transferred` to `REALTIME_INVALIDATION_DURABLES` of
+   `compose/nats/ensure-streams.sh` and to the latch list of `compose/tests/nats-permissions.sh`,
+   with `ENSURE_STREAMS_SHA256`, once every environment runs a gateway release that uses covers
+   mode. The latch then watches 28 subjects; a gateway with the switch off still admits sockets.
+2. Then set `REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true` in each environment's `secrets.sops.env`,
+   and in `compose/compose.local.yaml`, before organization-service accepts transfers of ownership.
+
+The reverse order would make a gateway with the switch on refuse every socket, since its latch
+would not watch the durable.
 
 ## Rebuilds
 

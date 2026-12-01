@@ -191,7 +191,7 @@ other relays, each once the broker grants their durables, which it does in every
 
 | Variable                                 | Starts                                                                                          | Definition default | Locally | Hosted                        |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------ | ------- | ----------------------------- |
-| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`   | the ownership transfer invalidation (`organization.ownership-transferred`), which gates sockets | `false`            | `true`  | `true`, required (see below)  |
+| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`   | the ownership transfer invalidation (`organization.ownership-transferred`), which gates sockets | `false`            | unset   | not yet (see below)           |
 | `REALTIME_GIT_RELAYS_ENABLED`            | the seven Git branch, pull request, link update and checks relays (`git.links-changed`)         | `false`            | `true`  | optional                      |
 | `REALTIME_PERSONAL_NOTICES_ENABLED`      | the inbox and reminder notices (`notification.created`, `reminder.due`)                         | `false`            | `true`  | optional                      |
 | `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` | the status message notices (`user.status-message-changed`, `member.status-message-changed`)     | `false`            | `true`  | optional, once its needs hold |
@@ -203,19 +203,15 @@ release that has the relay runs there, add `<VARIABLE>=true` to its `secrets.sop
 recreates the gateway with it. Remove the line, or set `false`, to stop an optional relay: its
 durable stays on the broker until an operator removes it.
 
-`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is not optional on a host. Its durable is an authorization
-invalidation: while the switch is on, the gateway admits sockets only if
-`REALTIME_AUTHORIZATION_ADVISORIES` watches exactly the invalidation durables, this one included,
-and `compose/nats/ensure-streams.sh` declares that latch once for every environment
-([changing the invalidation consumers](messaging.md#changing-the-invalidation-consumers)). Since
-the latch lists it, a gateway that runs with the switch off, or a release without the transfer
-relay (before cadenway-realtime-gateway#37), refuses every socket. The cutover in an environment
-is therefore: a gateway release with the relay runs there first, with the switch off; then one
-commit adds `REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true` to its `secrets.sops.env` together with the
-latch subjects, and the switch stays on. The agent restarts `nats-streams` and then recreates the
-gateway, so sockets are refused only between the two. The switch must be on wherever
-organization-service accepts transfers of ownership, which it does not yet: until then the relay
-receives nothing.
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` stays off everywhere for now, locally included. Its durable,
+`realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37), is an
+authorization invalidation: while the switch is on, the gateway admits sockets only if
+`REALTIME_AUTHORIZATION_ADVISORIES` watches it, and `compose/nats/ensure-streams.sh` does not list it
+yet. The broker already grants the durable; enabling it is a
+[later step](messaging.md#adding-the-ownership-transfer-invalidation) taken once the gateway checks
+its latch in the covers mode of `@cadenway/nest-messaging`: the latch subjects first, then this
+switch in each environment's `secrets.sops.env`. It must be on wherever organization-service accepts
+transfers of ownership, which it does not yet.
 
 `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` starts the status message relay of the gateway, whose
 durable starts at new facts. Enable it in an environment only once every gateway replica there runs
