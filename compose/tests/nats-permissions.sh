@@ -162,7 +162,7 @@ readonly BILLING_LATCH_INFO='^publish \$JS\.API\.STREAM\.INFO\.BILLING_REBUILD_A
 readonly REALTIME_INVALIDATIONS='relay-session-revoked relay-session-organization-changed
 relay-member-removed relay-member-role-changed relay-space-updated relay-space-access-changed
 relay-space-access-republished relay-space-deleted relay-list-access-changed relay-list-deleted
-relay-task-trashed relay-task-purged relay-task-updated'
+relay-task-trashed relay-task-purged relay-task-updated relay-organization-ownership-transferred'
 # The independent consumer inventory above names every monitored Search and Billing durable.
 SEARCH_DURABLES=$(awk '$1 == "search" && $3 ~ /^search-service__index-/ { print $3 }' \
   <<<"$CONSUMERS")
