@@ -89,12 +89,18 @@ check 'each public key verifies a signature of its private key' '[[ $OUT == veri
 echo '=== 3. what Compose gives each backend'
 docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config.json" 2>"$WORK/warnings"
+# The same stack on another Traefik port, as a second stack on the machine runs: the web
+# application's origin then carries the port.
+TRAEFIK_HTTP_PORT=8080 docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml \
+  --profile full config --format json >"$WORK/config-port.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
 import { readFileSync } from 'node:fs';
 
 const { services } = JSON.parse(readFileSync('/work/config.json', 'utf8'));
+// The same stack rendered on Traefik port 8080.
+const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -115,7 +121,9 @@ const called = {
   'organization-service': ['identity-service'],
   'automation-service': ['task-service', 'notification-service', 'billing-service', 'organization-service'],
   'integration-service': ['task-service', 'organization-service'],
-  'task-service': ['organization-service'],
+  // Storage trusts the task-service issuer through TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS, for the
+  // files of the imports (docs/service-environment.md#onboarding-import).
+  'task-service': ['organization-service', 'storage-service'],
   'document-service': ['task-service', 'organization-service'],
   'search-service': ['task-service', 'organization-service', 'document-service', 'storage-service'],
   'notification-service': ['identity-service', 'organization-service', 'task-service'],
@@ -177,9 +185,9 @@ const required = {
   'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED', 'AUDIT_LOG_BILLING_EVENTS_ENABLED', 'AUDIT_LOG_QUOTA_V2_ENABLED'],
   'billing-service': ['BILLING_USAGE_ENABLED', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'BILLING_SEAT_DECREASE_ENABLED', 'BILLING_SALES_REQUESTS_ENABLED', 'BILLING_API_USAGE_METERING_ENABLED', 'BILLING_AUTOMATION_RUN_METERING_ENABLED', 'BILLING_QUOTA_THRESHOLD_V2_ENABLED', 'AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS','BILLING_STRIPE_WEBHOOK_MODE', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED'],
-  'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
+  'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET', 'TASK_IMPORTS_ENABLED'],
   'document-service': ['DOCUMENT_ACCESS_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
-  'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS'],
+  'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS', 'STORAGE_IMPORTS_ENABLED', 'TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL', 'QUOTA_ALERTS_V2_ENABLED'],
   'automation-service': ['AUTOMATION_TASK_TRIGGERS_ENABLED', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', 'AUTOMATION_CURSOR_SIGNING_KEY', 'AUTOMATION_RUNS_QUOTA_ENFORCED'],
   'integration-service': ['GIT_WEBHOOK_RECEIVERS', 'GIT_LINK_EVENTS_ENABLED', 'GIT_LINK_PURGE_ENABLED'],
@@ -241,6 +249,28 @@ for (const [name, variable] of [
 if ('MEMBER_ACTIVITY_EVENTS_ENABLED' in services['organization-service'].environment) {
   fail('organization-service still has MEMBER_ACTIVITY_EVENTS_ENABLED');
 }
+// Onboarding import (docs/service-environment.md#onboarding-import): both switches declared under
+// the names the services read, and off.
+for (const [name, variable] of [
+  ['storage-service', 'STORAGE_IMPORTS_ENABLED'],
+  ['task-service', 'TASK_IMPORTS_ENABLED'],
+]) {
+  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+}
+// The browser posts signed forms to Garage from the web application, another origin: Traefik
+// answers its CORS for that origin only, with the Traefik port when it is not the default one.
+const corsOrigins = (labels) =>
+  labels['traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist'].split(',').sort().join();
+const garage = services.garage.labels;
+if (garage['traefik.http.routers.garage.middlewares'] !== 'garage-cors' ||
+    corsOrigins(garage) !== 'http://app.cadenway.localhost,http://app.cadenway.localhost:80' ||
+    !garage['traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods'].split(',').includes('POST')) {
+  fail('Garage CORS');
+}
+const ported = portedStack.garage.labels;
+if (corsOrigins(ported) !== 'http://app.cadenway.localhost,http://app.cadenway.localhost:8080') {
+  fail('Garage CORS on another Traefik port');
+}
 // Social sign-in (docs/service-environment.md#social-sign-in): declared, and empty, so every
 // provider stays off, unless a workstation sets its own.
 if (services['identity-service'].environment.SOCIAL_SIGN_IN_CONFIG !== '') fail('social sign-in');
@@ -266,7 +296,12 @@ const receipt = JSON.parse(services['storage-service'].environment.STORAGE_UPLOA
 if (receipt.keys.length !== 1 || receipt.activeKeyId !== receipt.keys[0].id || Buffer.from(receipt.keys[0].key, 'base64url').length !== 32 || Buffer.from(receipt.keys[0].key, 'base64url').toString('base64url') !== receipt.keys[0].key) fail('storage receipt keyring');
 const storage = services['storage-service'].environment;
 if (storage.S3_ENDPOINT !== 'http://garage:3900') fail('storage endpoint');
-if (storage.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost') fail('storage public endpoint');
+// The public endpoint carries the Traefik port, which the S3 client drops from signed URLs when it
+// is the default one, so a second stack on another port signs URLs that reach its own Garage.
+if (storage.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost:80') fail('storage public endpoint');
+if (portedStack['storage-service'].environment.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost:8080') {
+  fail('storage public endpoint on another Traefik port');
+}
 if (storage.S3_BUCKET !== 'cadenway-local' || !storage.S3_ACCESS_KEY_ID.startsWith('GK')) fail('bucket');
 const notification = services['notification-service'].environment;
 if (notification.SMTP_HOST !== 'mailpit' || notification.SMTP_PORT !== '1025') fail('SMTP');
@@ -279,6 +314,6 @@ if (identity.WEBAUTHN_ORIGINS !== 'http://app.cadenway.localhost') fail('WebAuth
 console.log('wired');
 JS
 ) || true
-check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
+check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Garage CORS, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
 
 exit "$FAILED"

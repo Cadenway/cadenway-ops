@@ -110,7 +110,7 @@ realtime-gateway.
 To rotate the key of an issuer: add the new public key to its `…_PUBLIC_JWKS` after a comma and
 merge; replace its `…_PRIVATE_JWK` and merge; then remove the old public key.
 
-The local overrides also configure Task to call Organization, Document to call Task, Search to
+The local overrides also configure Task to call Organization and Storage, Document to call Task, Search to
 call Task, Organization, Document and Storage, Notification to call Identity, Organization and
 Task, and Billing to call Organization and Storage. Their recipients receive the corresponding
 issuer public keys through their service-specific public-key inputs. Projection cursor secrets are
@@ -189,7 +189,7 @@ internal network, the same in every environment.
 
 `S3_ENDPOINT` is where the service reaches the object storage; `S3_PUBLIC_ENDPOINT` is the host the
 browser follows in a signed URL. They differ on a workstation only (`http://garage:3900` and
-`http://s3.cadenway.localhost`).
+`http://s3.cadenway.localhost:<TRAEFIK_HTTP_PORT>`, signed without the port when it is 80).
 
 ### Realtime relays
 
@@ -762,30 +762,223 @@ the secret exists. Only GitHub is configured for now. Register the callback
 each environment. During a rotation of the state keys, keep the previous key in `stateKeys` until
 every sign-in started with it has expired.
 
+### Onboarding import
+
+Step B18 imports Trello, Jira and CSV exports into a space (`openapi/public/imports.yaml`,
+`@cadenway/contracts` 0.59.0). The web application has the API gateway reserve an upload at
+task-service and then storage-service sign a form for the file
+(Cadenway/cadenway-api-gateway#75); the browser posts the file to the object storage under
+`import-sources/staging/`; task-service's jobs read it through storage-service, which copies it
+once to `import-sources/stored/`, and delete it when the import ends
+(Cadenway/cadenway-task-service#72, Cadenway/cadenway-storage-service#44). storage-service erases
+what is left at the latest 48 hours after the transfer expired.
+
+| Variable in `secrets.sops.env`            | Read by         | Definition default | Locally | Starts                                                                                                                      |
+| ----------------------------------------- | --------------- | ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_IMPORTS_ENABLED`                 | storage-service | `false`            | `false` | The signing, read and deletion of the import sources; off, the three routes answer `503 storage.unavailable`                |
+| `TASK_IMPORTS_ENABLED`                    | task-service    | `false`            | `false` | The import routes; off, they answer `404 http.not-found`, which the gateway turns into `503 upstream.unavailable`           |
+| `TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | storage-service | empty              | set     | Storage's trust of the issuer `task-service` for the read and deletion; not a switch, a key, required by its switch         |
+| `TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | task-service    | empty              | set     | The key task-service signs those calls with, the one of its [organization deletion](#organization-deletion) calls; a secret |
+
+task-service reaches storage-service at `STORAGE_SERVICE_URL`, one of the ten `<NAME>_SERVICE_URL`
+that Ansible already writes on each host, and its start-up refuses `TASK_IMPORTS_ENABLED` without
+it or without its private key. storage-service's start-up refuses `STORAGE_IMPORTS_ENABLED` without
+object storage or without the `task-service` issuer, which its definition takes from
+`TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` beside the `api-gateway` keys of
+`INTERNAL_TOKEN_TRUSTED_ISSUERS`. Both already trust the `api-gateway` issuer, whose user actor
+reserves and signs: the gateway has no switch and reads no new variable. No NATS grant changes. The
+job queues, `storage.clean-import-sources` and task-service's `task.analyze-import`,
+`task.run-import`, `task.delete-import-source` and `task.reconcile-imports`, are provisioned by each
+service's migrator.
+
+#### Object storage permissions of the import sources
+
+The first signing of each storage-service process reads the versioning state of the bucket and, on
+a versioned bucket, lists the versions under `import-sources/`; until that succeeds, every signing
+answers `503 storage.unavailable`, and a failure is not cached. Its object storage user therefore
+needs, on the attachments bucket (`STORAGE_S3_BUCKET`), before its release is deployed (below):
+
+| Action                   | On                 | Why                                                                               |
+| ------------------------ | ------------------ | --------------------------------------------------------------------------------- |
+| `s3:PutObject`           | `import-sources/*` | The browser's signed form writes the staged file; the copy writes the stored one  |
+| `s3:GetObject`           | `import-sources/*` | Inspects the staged file, copies it and streams the stored one to task-service    |
+| `s3:DeleteObject`        | `import-sources/*` | Erases both keys when the import ends, at the latest after 48 hours               |
+| `s3:ListBucket`          | the bucket         | Lists the prefixes of an organization to erase                                    |
+| `s3:GetBucketVersioning` | the bucket         | Checked by the first signing of each process                                      |
+| `s3:GetObjectVersion`    | `import-sources/*` | On a versioned bucket only: copies exactly the inspected version                  |
+| `s3:ListBucketVersions`  | the bucket         | On a versioned bucket only: checked by the first signing, then lists the versions |
+| `s3:DeleteObjectVersion` | `import-sources/*` | On a versioned bucket only: erases every version for good                         |
+
+As for the [erasure](#object-storage-permissions-of-the-erasure), an operator grants them in the
+OVH Control Panel (Public Cloud, Object Storage, the user's S3 policy), merged with the actions the
+user already holds, never replacing them, for example:
+
+```json
+{
+  "Statement": [
+    {
+      "Sid": "StorageImportSourceObjects",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:DeleteObject",
+        "s3:GetObjectVersion",
+        "s3:DeleteObjectVersion"
+      ],
+      "Resource": ["arn:aws:s3:::<bucket>/import-sources/*"]
+    },
+    {
+      "Sid": "StorageImportSourceBucket",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketVersioning", "s3:ListBucketVersions"],
+      "Resource": ["arn:aws:s3:::<bucket>"]
+    }
+  ]
+}
+```
+
+The three version actions may be left out of an unversioned bucket, but they cost nothing and keep
+imports working if versioning is ever enabled.
+
+Grant them before the storage-service release is deployed, not only before its switch: from that
+release on, the cleanup job of the import sources runs every minute whatever
+`STORAGE_IMPORTS_ENABLED` says, and the `intake-objects` phase of the
+[organization erasure](#organization-deletion) lists and deletes an organization's import sources,
+reading the bucket's versioning state first. Without the grants, an erasure fails that step and
+retries it until they exist. Then check them with the storage user's own credentials, from an
+operator's shell, never written to a file of this repository (AWS CLI v2; `<endpoint>`, `<region>`
+and `<bucket>` are the environment's `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION` and
+`STORAGE_S3_BUCKET`):
+
+```bash
+s3() { aws --endpoint-url <endpoint> --region <region> s3api "$@"; }
+s3 get-bucket-versioning --bucket <bucket>    # no error; note the status
+s3 list-objects-v2 --bucket <bucket> --prefix import-sources/ --max-keys 1
+printf 'probe' >probe.txt
+s3 put-object --bucket <bucket> --key import-sources/ops-check/probe --body probe.txt
+s3 copy-object --bucket <bucket> --key import-sources/ops-check/copy \
+  --copy-source <bucket>/import-sources/ops-check/probe
+s3 get-object --bucket <bucket> --key import-sources/ops-check/copy probe-copy.txt
+s3 delete-object --bucket <bucket> --key import-sources/ops-check/probe
+s3 delete-object --bucket <bucket> --key import-sources/ops-check/copy
+rm probe.txt probe-copy.txt
+```
+
+On a versioned bucket (status `Enabled` or `Suspended`), storage-service reads and copies one exact
+version and erases every version, so also check those actions on the probe's own version:
+
+```bash
+printf 'probe' >probe.txt
+version=$(s3 put-object --bucket <bucket> --key import-sources/ops-check/probe --body probe.txt \
+  --query VersionId --output text)
+s3 get-object --bucket <bucket> --key import-sources/ops-check/probe --version-id "$version" \
+  probe-version.txt
+s3 copy-object --bucket <bucket> --key import-sources/ops-check/copy \
+  --copy-source "<bucket>/import-sources/ops-check/probe?versionId=$version"
+s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/ \
+  --query '{versions: Versions[].[Key, VersionId], markers: DeleteMarkers[].[Key, VersionId]}'
+# Then, for each key and version id listed above, versions and delete markers alike:
+s3 delete-object --bucket <bucket> --key <key> --version-id <version id>
+# Finally, the listing shows no version and no marker left:
+s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/
+rm probe.txt probe-version.txt
+```
+
+Every command of both blocks must succeed before the release is deployed; an `AccessDenied` names
+the action still missing, and a version left behind means `s3:DeleteObjectVersion` is.
+
+The browser posts the file to `STORAGE_S3_PUBLIC_ENDPOINT` from the web application's origin, a
+signed form like an attachment upload: the bucket needs a CORS rule allowing `POST` from
+`https://app.<domain>`, the one attachment uploads already need. This repository does not manage
+the bucket's CORS: check it in the OVH Control Panel if attachment uploads were never tried in the
+environment.
+
+Locally, storage-service uses the default key of the Garage bucket, which reads, writes and owns it
+(`RWO`), so it signs, copies, lists and deletes under `import-sources/`; Garage never enables
+versioning (`GetBucketVersioning` answers without a status), so the version actions, which it does
+not implement, are never called. Garage has no command for the CORS of a bucket: the local Traefik
+answers it for `http://app.cadenway.localhost`, with or without the `TRAEFIK_HTTP_PORT` of the
+stack (`garage-cors` in `compose/compose.local.yaml`). `STORAGE_S3_PUBLIC_ENDPOINT` of
+`compose/.env.example` carries that port too, so a second stack on another port signs URLs that
+reach its own Garage; the S3 client drops the default port 80 from what it signs.
+
+#### Onboarding import enable order
+
+Each step needs the previous one in the environment, on every replica.
+
+1. **Secrets and switches.** The operator adds both switches, set to `false`, to `secrets.sops.env`
+   (edited with `sops`). The environment's secrets already hold the task-service key pair if its
+   [organization deletion](#organization-deletion-enable-order) step 1 ran; otherwise add only the
+   two `TASK_SERVICE_INTERNAL_TOKEN_*` lines of an `internal-token-keys --print` run
+   ([keys](#keys-of-staging-and-production)) and keep every existing pair.
+2. **Object storage, before any release.** The
+   [permissions](#object-storage-permissions-of-the-import-sources) above are applied to the storage
+   user in OVH, and the bucket's CORS rule allows the web application. Run the checks of that
+   section with the storage user's credentials; go on only once every command succeeded. The
+   storage-service release starts the cleanup and the erasure of the import sources whatever its
+   switch.
+3. **Releases, switches off.** The storage-service release with Cadenway/cadenway-storage-service#44
+   (migration `0012_import_sources`), the task-service release with Cadenway/cadenway-task-service#72
+   (migrations 0029 and 0030) and the api-gateway release with Cadenway/cadenway-api-gateway#75 run
+   everywhere, each container healthy again once the agent applied it.
+4. **Storage serves.** Set `STORAGE_IMPORTS_ENABLED=true`. Check that the container is healthy again
+   after the agent recreated it: a missing object storage group or task-service key stops it at
+   start-up and names the variable.
+5. **Task serves.** Set `TASK_IMPORTS_ENABLED=true`, and check its container the same way. Never
+   before step 4: an import created meanwhile could not be uploaded, and its jobs could not read it.
+6. **Web application.** The release with the import step. It needs both switches: until then the
+   gateway answers `503 upstream.unavailable` (task-service off) or `503 storage.unavailable`
+   (storage-service off, or its permission check failing). Once on, `POST /v1/import-uploads`
+   answers `201`; a `503 storage.unavailable` there points at the permissions of step 2, and a
+   transfer the browser cannot read at the bucket's CORS.
+
+Rollback.
+
+- **Switches.** Turn `TASK_IMPORTS_ENABLED` off first: its routes answer `404` again, while its
+  workers stay registered and finish the analyses and runs already started. Turn
+  `STORAGE_IMPORTS_ENABLED` off only once those ended (a phase times out after 10 minutes, which
+  `task.reconcile-imports` settles every five): off, storage answers their reads and deletions
+  `503`. An import left analyzed but not started expires after 24 hours; whatever task-service
+  could not delete, the cleanup of the import sources erases within 48 hours of the transfer, since
+  it keeps running whatever the switch.
+- **storage-service.** Migration `0012_import_sources` only adds tables; the previous release ignores
+  them and stays a rollback target. Drop them only once no release reads them. After a re-upgrade,
+  the start-up fences any organization deleted in between.
+- **task-service.** Migrations 0029 and 0030 only add tables and indexes; the previous release
+  ignores them and stays a rollback target.
+- **api-gateway.** No state: rolling it back removes the public routes.
+
+`compose/compose.local.yaml` gives the local stack both switches, off, storage-service's trust of
+the task-service key and task-service's Storage address; `compose/.env.example` lists the switches.
+A workstation turns them on in the same order, in `compose/.env`, with the `full` profile, which
+starts storage-service and Garage.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the
 [broker](messaging.md#secrets), `secrets.sops.env` of each environment holds:
 
-| Variable                                                                                                                                                                                                                                                                                     | Used by                                                                                                                                              |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                                                                                     |
-| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                                                                                           |
-| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                                                                                     |
-| `SOCIAL_SIGN_IN_CONFIG`                                                                                                                                                                                                                                                                      | identity-service: its OAuth client secrets and state keys ([social sign-in](#social-sign-in))                                                        |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                                                                                 |
-| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                                                                                      |
-| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout))                                                                |
-| `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | storage-service, and billing-service, which trusts it ([billing rollout](#billing-rollout))                                                          |
-| `STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED`, `STORAGE_BILLING_SERVICE_URL`                                                                                                                                                                                                                  | storage-service, at step 4 of the [enable order](#enable-order)                                                                                      |
-| `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                                                                                |
-| `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                                                                                 |
-| `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                                                                          |
-| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                 | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts)) |
-| The eleven `…ORGANIZATION_DELETION_ENABLED` switches, `ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET`                                                                                                                                                                                         | the ten consumers and organization-service ([organization deletion](#organization-deletion))                                                         |
-| `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`, `STORAGE_ORGANIZATION_SERVICE_URL`, `DOCUMENT_ORGANIZATION_SERVICE_URL`, `AUTOMATION_ORGANIZATION_SERVICE_URL`                                                                                                 | the same consumers, at their step of the [enable order](#organization-deletion-enable-order)                                                         |
-| `TASK_SERVICE_INTERNAL_TOKEN_*`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_*`, `SEARCH_SERVICE_INTERNAL_TOKEN_*`, `NOTIFICATION_SERVICE_INTERNAL_TOKEN_*`                                                                                                                                             | the issuer, and organization-service, which trusts it for the export of the deleted organizations                                                    |
-| `GIT_WEBHOOK_RECEIVERS`                                                                                                                                                                                                                                                                      | integration-service: the signing secrets of its Git webhook receivers ([deleted organizations](#git-webhook-receivers-of-a-deleted-organization))    |
+| Variable                                                                                                                                                                                                                                                                                     | Used by                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                                                                                                                                                     |
+| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                                                                                                                                                           |
+| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                                                                                                                                                     |
+| `SOCIAL_SIGN_IN_CONFIG`                                                                                                                                                                                                                                                                      | identity-service: its OAuth client secrets and state keys ([social sign-in](#social-sign-in))                                                                                                                        |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                                                                                                                                                 |
+| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                                                                                                                                                      |
+| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout))                                                                                                                                |
+| `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | storage-service, and billing-service, which trusts it ([billing rollout](#billing-rollout))                                                                                                                          |
+| `STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED`, `STORAGE_BILLING_SERVICE_URL`                                                                                                                                                                                                                  | storage-service, at step 4 of the [enable order](#enable-order)                                                                                                                                                      |
+| `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                                                                                                                                                |
+| `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                                                                                                                                                 |
+| `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                                                                                                                                          |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                 | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts))                                                                 |
+| The eleven `…ORGANIZATION_DELETION_ENABLED` switches, `ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET`                                                                                                                                                                                         | the ten consumers and organization-service ([organization deletion](#organization-deletion))                                                                                                                         |
+| `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`, `STORAGE_ORGANIZATION_SERVICE_URL`, `DOCUMENT_ORGANIZATION_SERVICE_URL`, `AUTOMATION_ORGANIZATION_SERVICE_URL`                                                                                                 | the same consumers, at their step of the [enable order](#organization-deletion-enable-order)                                                                                                                         |
+| `TASK_SERVICE_INTERNAL_TOKEN_*`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_*`, `SEARCH_SERVICE_INTERNAL_TOKEN_*`, `NOTIFICATION_SERVICE_INTERNAL_TOKEN_*`                                                                                                                                             | the issuer, and organization-service, which trusts it for the export of the deleted organizations; storage-service also trusts the task-service key for the import sources ([onboarding import](#onboarding-import)) |
+| `STORAGE_IMPORTS_ENABLED`, `TASK_IMPORTS_ENABLED`                                                                                                                                                                                                                                            | storage-service and task-service ([onboarding import](#onboarding-import))                                                                                                                                           |
+| `GIT_WEBHOOK_RECEIVERS`                                                                                                                                                                                                                                                                      | integration-service: the signing secrets of its Git webhook receivers ([deleted organizations](#git-webhook-receivers-of-a-deleted-organization))                                                                    |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are
 edited in one place. JSON values need no quoting in the file: the agent writes each value between
