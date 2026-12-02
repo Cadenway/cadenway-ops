@@ -796,7 +796,7 @@ service's migrator.
 The first signing of each storage-service process reads the versioning state of the bucket and, on
 a versioned bucket, lists the versions under `import-sources/`; until that succeeds, every signing
 answers `503 storage.unavailable`, and a failure is not cached. Its object storage user therefore
-needs, on the attachments bucket (`STORAGE_S3_BUCKET`), before `STORAGE_IMPORTS_ENABLED`:
+needs, on the attachments bucket (`STORAGE_S3_BUCKET`), before its release is deployed (below):
 
 | Action                   | On                 | Why                                                                               |
 | ------------------------ | ------------------ | --------------------------------------------------------------------------------- |
@@ -839,11 +839,37 @@ user already holds, never replacing them, for example:
 ```
 
 The three version actions may be left out of an unversioned bucket, but they cost nothing and keep
-imports working if versioning is ever enabled. The cleanup job runs from the storage-service release
-on, whatever its switch, and the `intake-objects` phase of the
-[organization erasure](#organization-deletion) erases an organization's import sources too: with
-`STORAGE_ORGANIZATION_DELETION_ENABLED` on and a policy narrower than the bucket-wide example of the
-erasure, grant the list and delete actions on `import-sources/*` before deploying that release.
+imports working if versioning is ever enabled.
+
+Grant them before the storage-service release is deployed, not only before its switch: from that
+release on, the cleanup job of the import sources runs every minute whatever
+`STORAGE_IMPORTS_ENABLED` says, and the `intake-objects` phase of the
+[organization erasure](#organization-deletion) lists and deletes an organization's import sources,
+reading the bucket's versioning state first. Without the grants, an erasure fails that step and
+retries it until they exist. Then check them with the storage user's own credentials, from an
+operator's shell, never written to a file of this repository (AWS CLI v2; `<endpoint>`, `<region>`
+and `<bucket>` are the environment's `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION` and
+`STORAGE_S3_BUCKET`):
+
+```bash
+s3() { aws --endpoint-url <endpoint> --region <region> s3api "$@"; }
+s3 get-bucket-versioning --bucket <bucket>    # no error; note the status
+s3 list-objects-v2 --bucket <bucket> --prefix import-sources/ --max-keys 1
+printf 'probe' >probe.txt
+s3 put-object --bucket <bucket> --key import-sources/ops-check/probe --body probe.txt
+s3 copy-object --bucket <bucket> --key import-sources/ops-check/copy \
+  --copy-source <bucket>/import-sources/ops-check/probe
+s3 get-object --bucket <bucket> --key import-sources/ops-check/copy probe-copy.txt
+s3 delete-object --bucket <bucket> --key import-sources/ops-check/probe
+s3 delete-object --bucket <bucket> --key import-sources/ops-check/copy
+rm probe.txt probe-copy.txt
+```
+
+On a versioned bucket (status `Enabled` or `Suspended`), also run
+`s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/` and
+`s3 delete-object --bucket <bucket> --key <key> --version-id <id>` for each version and delete
+marker it lists, until it lists none. Every command must succeed; an `AccessDenied` names the action
+still missing.
 
 The browser posts the file to `STORAGE_S3_PUBLIC_ENDPOINT` from the web application's origin, a
 signed form like an attachment upload: the bucket needs a CORS rule allowing `POST` from
@@ -855,7 +881,8 @@ Locally, storage-service uses the default key of the Garage bucket, which reads,
 (`RWO`), so it signs, copies, lists and deletes under `import-sources/`; Garage never enables
 versioning (`GetBucketVersioning` answers without a status), so the version actions, which it does
 not implement, are never called. Garage has no command for the CORS of a bucket: the local Traefik
-answers it for `http://app.cadenway.localhost` (`garage-cors` in `compose/compose.local.yaml`).
+answers it for `http://app.cadenway.localhost`, with or without the `TRAEFIK_HTTP_PORT` of the
+stack (`garage-cors` in `compose/compose.local.yaml`).
 
 #### Onboarding import enable order
 
@@ -866,12 +893,16 @@ Each step needs the previous one in the environment, on every replica.
    [organization deletion](#organization-deletion-enable-order) step 1 ran; otherwise add only the
    two `TASK_SERVICE_INTERNAL_TOKEN_*` lines of an `internal-token-keys --print` run
    ([keys](#keys-of-staging-and-production)) and keep every existing pair.
-2. **Releases, switches off.** The storage-service release with Cadenway/cadenway-storage-service#44
+2. **Object storage, before any release.** The
+   [permissions](#object-storage-permissions-of-the-import-sources) above are applied to the storage
+   user in OVH, and the bucket's CORS rule allows the web application. Run the checks of that
+   section with the storage user's credentials; go on only once every command succeeded. The
+   storage-service release starts the cleanup and the erasure of the import sources whatever its
+   switch.
+3. **Releases, switches off.** The storage-service release with Cadenway/cadenway-storage-service#44
    (migration `0012_import_sources`), the task-service release with Cadenway/cadenway-task-service#72
    (migrations 0029 and 0030) and the api-gateway release with Cadenway/cadenway-api-gateway#75 run
-   everywhere.
-3. **Object storage.** The [permissions](#object-storage-permissions-of-the-import-sources) above
-   are applied to the storage user in OVH, and the bucket's CORS rule allows the web application.
+   everywhere, each container healthy again once the agent applied it.
 4. **Storage serves.** Set `STORAGE_IMPORTS_ENABLED=true`. Check that the container is healthy again
    after the agent recreated it: a missing object storage group or task-service key stops it at
    start-up and names the variable.
@@ -880,7 +911,7 @@ Each step needs the previous one in the environment, on every replica.
 6. **Web application.** The release with the import step. It needs both switches: until then the
    gateway answers `503 upstream.unavailable` (task-service off) or `503 storage.unavailable`
    (storage-service off, or its permission check failing). Once on, `POST /v1/import-uploads`
-   answers `201`; a `503 storage.unavailable` there points at the permissions of step 3, and a
+   answers `201`; a `503 storage.unavailable` there points at the permissions of step 2, and a
    transfer the browser cannot read at the bucket's CORS.
 
 Rollback.

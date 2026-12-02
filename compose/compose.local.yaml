@@ -128,9 +128,12 @@ services:
       # another origin: without CORS the browser hides the answer of Garage, a refused form
       # included. Garage has no command for the CORS of a bucket, so Traefik plays the bucket rule
       # an environment's object storage holds: the web application only, the methods of signed
-      # forms and downloads, ETag readable. It answers the preflight itself.
+      # forms and downloads, ETag readable. It answers the preflight itself. The web application's
+      # origin carries the Traefik port when it is not the default one (TRAEFIK_HTTP_PORT), so
+      # both forms are listed; a browser never sends the default port in an origin.
       traefik.http.routers.garage.middlewares: garage-cors
-      traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
+      traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist: >-
+        ${PUBLIC_SCHEME:-https}://app.${DOMAIN},${PUBLIC_SCHEME:-https}://app.${DOMAIN}:${TRAEFIK_HTTP_PORT:-80}
       traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods: GET,HEAD,POST
       traefik.http.middlewares.garage-cors.headers.accesscontrolallowheaders: '*'
       traefik.http.middlewares.garage-cors.headers.accesscontrolexposeheaders: ETag

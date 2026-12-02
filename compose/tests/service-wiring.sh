@@ -89,6 +89,10 @@ check 'each public key verifies a signature of its private key' '[[ $OUT == veri
 echo '=== 3. what Compose gives each backend'
 docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config.json" 2>"$WORK/warnings"
+# The same stack on another Traefik port, as a second stack on the machine runs: the web
+# application's origin then carries the port.
+TRAEFIK_HTTP_PORT=8080 docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml \
+  --profile full config --format json >"$WORK/config-port.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -252,12 +256,18 @@ for (const [name, variable] of [
   if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
 }
 // The browser posts signed forms to Garage from the web application, another origin: Traefik
-// answers its CORS for that origin only.
+// answers its CORS for that origin only, with the Traefik port when it is not the default one.
+const corsOrigins = (labels) =>
+  labels['traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist'].split(',').sort().join();
 const garage = services.garage.labels;
 if (garage['traefik.http.routers.garage.middlewares'] !== 'garage-cors' ||
-    garage['traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist'] !== 'http://app.cadenway.localhost' ||
+    corsOrigins(garage) !== 'http://app.cadenway.localhost,http://app.cadenway.localhost:80' ||
     !garage['traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods'].split(',').includes('POST')) {
   fail('Garage CORS');
+}
+const ported = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services.garage.labels;
+if (corsOrigins(ported) !== 'http://app.cadenway.localhost,http://app.cadenway.localhost:8080') {
+  fail('Garage CORS on another Traefik port');
 }
 // Social sign-in (docs/service-environment.md#social-sign-in): declared, and empty, so every
 // provider stays off, unless a workstation sets its own.
