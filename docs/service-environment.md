@@ -759,8 +759,16 @@ production keep it in `secrets.sops.env`, a workstation in `compose/.env` only. 
 every provider stays off and the service starts as before, so the definition can be released before
 the secret exists. Only GitHub is configured for now. Register the callback
 `<gateway origin>/v1/auth/sign-in/federated/providers/github/callback` with the GitHub OAuth app of
-each environment. During a rotation of the state keys, keep the previous key in `stateKeys` until
-every sign-in started with it has expired.
+each environment.
+
+Keep it empty in staging and production until account linking is deployed: a provider sign-in only
+reaches an account already linked in `federated_account_links`, and identity-service has no linking
+path yet (gap B8, Cadenway/cadenway-api-contracts#166). The prerequisite to set it is a staging
+sign-in with an account linked through that path.
+
+Rotate a state key in two rollouts: add the new key to `stateKeys` on every replica while
+`activeKeyVersion` still names the old one, then make the new key active in a second rollout. Keep
+both keys through the longest sign-in flow lifetime and any rollback window.
 
 ## Secrets
 
