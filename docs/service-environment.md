@@ -798,9 +798,12 @@ callback; otherwise the gateway refuses to start. In staging and production they
 `https://app.<domain>/account/security/sign-in-providers/continue`, the `app.` host of
 `ALLOWED_ORIGINS`. Neither is a secret, but both are specific to the environment, so they go in
 `secrets.sops.env` beside the switches. The gateway definition declares both with an empty default
-from the release of #76, so it can be released before they exist. Locally the origin carries no
-Traefik port, like `ALLOWED_ORIGINS`; a workstation whose `compose/.env` predates them leaves both
-empty, and linking answers 503.
+from the release of #76, so it can be released before they exist. Locally `.env.example` builds
+both from `PUBLIC_SCHEME` and `DOMAIN`, like the web application's origin in `ALLOWED_ORIGINS`, so
+they stay on an allowed origin when a workstation changes either. That origin carries no Traefik
+port, so a second stack on another port cannot complete a provider sign-in or a link
+([development](development.md#local-setup)). A workstation whose `compose/.env` predates them leaves
+both empty, and linking answers 503.
 
 identity-service reads no new variable: the providers come from `SOCIAL_SIGN_IN_CONFIG`
 ([social sign-in](#social-sign-in)). Its migrations `0016_sign_in_provider_links` and, from #54,

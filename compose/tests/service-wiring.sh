@@ -93,6 +93,12 @@ docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml --
 # application's origin then carries the port.
 TRAEFIK_HTTP_PORT=8080 docker compose --env-file "$MOUNT/.env" -f compose.yaml -f compose.local.yaml \
   --profile full config --format json >"$WORK/config-port.json" 2>/dev/null
+# The same stack on another domain and scheme, as a workstation edits them in compose/.env: the
+# values .env.example derives from them follow.
+sed -e 's/^DOMAIN=.*/DOMAIN=example.test/' -e 's/^PUBLIC_SCHEME=.*/PUBLIC_SCHEME=https/' \
+  "$WORK/.env" >"$WORK/domain.env"
+docker compose --env-file "$MOUNT/domain.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-domain.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -101,6 +107,8 @@ import { readFileSync } from 'node:fs';
 const { services } = JSON.parse(readFileSync('/work/config.json', 'utf8'));
 // The same stack rendered on Traefik port 8080.
 const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services;
+// The same stack rendered with DOMAIN=example.test and PUBLIC_SCHEME=https.
+const domainStack = JSON.parse(readFileSync('/work/config-domain.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -275,19 +283,27 @@ if (corsOrigins(ported) !== 'http://app.cadenway.localhost,http://app.cadenway.l
 // provider stays off, unless a workstation sets its own.
 if (services['identity-service'].environment.SOCIAL_SIGN_IN_CONFIG !== '') fail('social sign-in');
 // Linked sign-in providers (docs/service-environment.md#linked-sign-in-providers): the gateway sends
-// the browser back to the exact routes of the web application, on an origin it allows, the link
-// one beside the sign-in one, as it requires at start-up; a second stack keeps the same origin,
-// since ALLOWED_ORIGINS carries no Traefik port. The broker grants the two e-mail durables, so
-// their switch is on.
-for (const stack of [services, portedStack]) {
+// the browser back to the exact routes of the web application, the link one beside the sign-in
+// one, as it requires at start-up, both on the web application's origin in ALLOWED_ORIGINS, which
+// they follow when a workstation changes DOMAIN or PUBLIC_SCHEME.
+const continuations = (stack) => {
   const gatewayEnv = stack['api-gateway'].environment;
-  const origins = gatewayEnv.ALLOWED_ORIGINS.split(',');
-  if (gatewayEnv.FEDERATED_CONTINUATION_URL !== 'http://app.cadenway.localhost/auth/federated/continue' ||
-      gatewayEnv.FEDERATED_LINK_CONTINUATION_URL !== 'http://app.cadenway.localhost/account/security/sign-in-providers/continue' ||
-      !origins.includes(new URL(gatewayEnv.FEDERATED_LINK_CONTINUATION_URL).origin)) {
-    fail('federated continuations');
-  }
+  return [gatewayEnv.ALLOWED_ORIGINS.split(',')[0], gatewayEnv.FEDERATED_CONTINUATION_URL,
+    gatewayEnv.FEDERATED_LINK_CONTINUATION_URL].join(' ');
+};
+const onOrigin = (origin) =>
+  `${origin} ${origin}/auth/federated/continue ${origin}/account/security/sign-in-providers/continue`;
+if (continuations(services) !== onOrigin('http://app.cadenway.localhost')) fail('federated continuations');
+if (continuations(domainStack) !== onOrigin('https://app.example.test')) {
+  fail('federated continuations on another domain and scheme');
 }
+// The known limit of a second stack (docs/development.md#local-setup): ALLOWED_ORIGINS carries no
+// Traefik port, so the continuations of a stack on port 8080 still name the first stack's web
+// application, and that stack cannot complete a federated sign-in or a link.
+if (continuations(portedStack) !== onOrigin('http://app.cadenway.localhost')) {
+  fail('federated continuations on another Traefik port');
+}
+// The broker grants the two e-mail durables, so their switch is on.
 if (services['notification-service'].environment.SIGN_IN_PROVIDER_EMAILS_ENABLED !== 'true') fail('sign-in provider e-mails');
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
 // With metering on, the gateway publishes its usage event as its own NATS user, granted that event
