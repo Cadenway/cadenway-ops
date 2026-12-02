@@ -165,6 +165,10 @@ services:
       # (docs/service-environment.md#monthly-usage-metering); off, the gateway opens no NATS
       # connection.
       API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-false}
+      # The monthly API call allowance (429 quota.api-calls-exceeded) stays off unless compose/.env
+      # sets it (docs/service-environment.md#quota-enforcement-and-alerts). It needs the metering
+      # above: the gateway refuses to start with enforcement on and metering off.
+      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-false}
       NATS_URL: ${NATS_URL}
       NATS_USER: api-gateway
       NATS_PASSWORD: ${API_GATEWAY_NATS_PASSWORD}
@@ -266,6 +270,11 @@ services:
       BILLING_AUTHORITY_CURSOR_SECRET: ${ORGANIZATION_BILLING_AUTHORITY_CURSOR_SECRET}
       ORGANIZATION_SEAT_QUOTA_ENABLED: ${ORGANIZATION_SEAT_QUOTA_ENABLED:-false}
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: ${ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED:-false}
+      # The audit entries of billing facts stay off unless compose/.env sets them
+      # (docs/service-environment.md#quota-enforcement-and-alerts): plan changes and seat and
+      # storage crossings (v1), then the monthly threshold crossings (quota.threshold-reached.v2).
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: ${AUDIT_LOG_BILLING_EVENTS_ENABLED:-false}
+      AUDIT_LOG_QUOTA_V2_ENABLED: ${AUDIT_LOG_QUOTA_V2_ENABLED:-false}
       INTERNAL_TOKEN_AUDIENCE: organization-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
@@ -291,6 +300,9 @@ services:
       INTERNAL_TOKEN_PRIVATE_JWK: ${BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
+      # automation-service reads its run allowance (getBillingQuotaStatusInternal) signed with this
+      # key once AUTOMATION_RUNS_QUOTA_ENFORCED is on.
+      AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
       # The B14 switches stay off unless compose/.env sets them; each has a prerequisite in
       # docs/service-environment.md#billing-rollout. Stripe runs in test mode on a workstation.
@@ -301,6 +313,10 @@ services:
       # (docs/service-environment.md#monthly-usage-metering).
       BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-false}
       BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-false}
+      # The monthly 80 % crossings (quota.threshold-reached.v2) stay off unless compose/.env sets
+      # it, after the notification and organization consumers
+      # (docs/service-environment.md#quota-enforcement-and-alerts).
+      BILLING_QUOTA_THRESHOLD_V2_ENABLED: ${BILLING_QUOTA_THRESHOLD_V2_ENABLED:-false}
       BILLING_STRIPE_WEBHOOK_MODE: ${BILLING_STRIPE_WEBHOOK_MODE:-test}
       BILLING_STRIPE_WEBHOOK_SECRETS: ${BILLING_STRIPE_WEBHOOK_SECRETS:-}
       BILLING_STRIPE_SETTLEMENT_ENABLED: ${BILLING_STRIPE_SETTLEMENT_ENABLED:-false}
@@ -436,6 +452,9 @@ services:
       SITE_CONTACT_SUPPORT_ADDRESS: ${SITE_CONTACT_SUPPORT_ADDRESS:-}
       # Empty: the sales request consumer does not start.
       SALES_CONTACT_EMAIL: ${SALES_CONTACT_EMAIL:-}
+      # The alerts of the monthly allowances (quota.threshold-reached.v2) stay off unless
+      # compose/.env sets it (docs/service-environment.md#quota-enforcement-and-alerts).
+      QUOTA_ALERTS_V2_ENABLED: ${NOTIFICATION_QUOTA_ALERTS_V2_ENABLED:-false}
       NATS_USER: notification
       NATS_PASSWORD: ${NOTIFICATION_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: notification-service
@@ -478,6 +497,11 @@ services:
       INTERNAL_TOKEN_PRIVATE_JWK: ${AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL}
+      # The monthly run allowance stays unenforced unless compose/.env sets it
+      # (docs/service-environment.md#quota-enforcement-and-alerts); billing-service trusts this
+      # service's key, and executions run whenever Billing cannot answer.
+      AUTOMATION_RUNS_QUOTA_ENFORCED: ${AUTOMATION_RUNS_QUOTA_ENFORCED:-false}
+      BILLING_SERVICE_URL: ${BILLING_SERVICE_URL}
     build:
       context: ../../cadenway-automation-service
       secrets: [npmrc]

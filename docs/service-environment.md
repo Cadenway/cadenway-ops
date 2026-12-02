@@ -36,7 +36,7 @@ checked by the called service against the keys of the issuers it trusts.
 | `realtime-gateway`     | identity-service, organization-service, task-service    | `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                      |
 | `identity-service`     | organization-service                                    | `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                      |
 | `organization-service` | identity-service                                        | `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                  |
-| `automation-service`   | task-service, notification-service                      | `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                    |
+| `automation-service`   | task-service, notification-service, billing-service     | `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                    |
 | `integration-service`  | task-service                                            | `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS`                                   |
 | `billing-service`      | organization-service, storage-service, identity-service | `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS` ([billing rollout](#billing-rollout)) |
 | `storage-service`      | billing-service                                         | `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS` ([billing rollout](#billing-rollout)) |
@@ -323,9 +323,10 @@ Each step needs the previous one in the environment, on every replica:
    sales e-mail of the requests published during it. billing-service keeps each request, by its
    `salesRequestId`, until 30 days after its event was published, so an operator can recover a
    lost request from billing's records within that time. Before enabling
-   `BILLING_SALES_REQUESTS_ENABLED`, alert on the lag of
-   `notification-service__email-sales-request` (its pending messages on `EVENTS_RESTRICTED`), well
-   under the hour.
+   `BILLING_SALES_REQUESTS_ENABLED`, watch the lag of `notification-service__email-sales-request`
+   (its pending messages on `EVENTS_RESTRICTED`), well under the hour: no environment runs an
+   alerting stack yet, so an operator runs the [consumer checks](messaging.md#watching-the-consumers)
+   every 30 minutes while the switch is on.
 
 4. **Entitlement reconciliation.** With the storage-service release of
    Cadenway/cadenway-storage-service#41 everywhere, and billing-service running with
@@ -405,24 +406,134 @@ billing switch off, or rolling billing-service back, leaves its durable on the b
 until it is consumed again or an operator removes it; keep the grants until no running release uses
 them.
 
+Watch both counters for lag and dead letters with the
+[consumer checks](messaging.md#watching-the-consumers): no environment runs an alerting stack yet,
+and a stalled or lossy counter reports nothing by itself.
+
+### Quota enforcement and alerts
+
+The rest of step B15 alerts on the monthly allowances and enforces two of them. billing-service
+publishes the 80 % crossings of every allowance as `quota.threshold-reached.v2`
+([monthly threshold crossings](messaging.md#monthly-threshold-crossings)), notification-service
+alerts the administrators and organization-service records them in the audit log; the API gateway
+refuses personal API token calls over the monthly allowance (`429 quota.api-calls-exceeded`) and
+automation-service skips executions over the monthly run allowance. Both read
+`getBillingQuotaStatusInternal` of billing-service (Cadenway/cadenway-billing-service#40).
+
+Every switch is declared by its service with a default that keeps it off:
+
+| Variable in `secrets.sops.env`                  | Read by                                                | Definition default | Locally | Starts                                                                                                                                                                       |
+| ----------------------------------------------- | ------------------------------------------------------ | ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`            | billing-service                                        | `false`            | `false` | The monthly crossings and the publication of `quota.threshold-reached.v2`                                                                                                    |
+| `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`          | notification-service, as `QUOTA_ALERTS_V2_ENABLED`     | `false`            | `false` | `notification-service__notify-quota-threshold-v2`, the alerts of the monthly allowances                                                                                      |
+| `AUDIT_LOG_BILLING_EVENTS_ENABLED`              | organization-service                                   | `false`            | `false` | `organization-service__record-subscription-change` and `organization-service__record-quota-threshold`, the audit entries of plan changes and seat and storage crossings (v1) |
+| `AUDIT_LOG_QUOTA_V2_ENABLED`                    | organization-service                                   | `false`            | `false` | `organization-service__record-quota-threshold-v2`, the audit entries of the monthly crossings                                                                                |
+| `API_CALLS_QUOTA_ENFORCED`                      | api-gateway                                            | `false`            | `false` | The monthly API call allowance; requires `API_USAGE_METERING_ENABLED`, or the gateway refuses to start                                                                       |
+| `AUTOMATION_RUNS_QUOTA_ENFORCED`                | automation-service                                     | `false`            | `false` | The monthly run allowance, read at `BILLING_SERVICE_URL`                                                                                                                     |
+| `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | billing-service, beside its `api-gateway` trusted keys | empty              | set     | Billing's trust of the issuer `automation-service` for `getBillingQuotaStatusInternal`; not a switch, a key                                                                  |
+
+automation-service reaches Billing at `BILLING_SERVICE_URL`, one of the ten `<NAME>_SERVICE_URL`
+that Ansible already writes on each host, and signs with the key pair it already holds
+(`AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, the [internal token](#internal-token) of its calls
+to Task and Notification). Billing trusts its public half, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`,
+which every environment's secrets already hold for task-service and notification-service: a host
+needs no new key. An environment that lacks the pair gets only the two
+`AUTOMATION_SERVICE_INTERNAL_TOKEN_*` lines of an `internal-token-keys --print` run
+([keys](#keys-of-staging-and-production)). `compose/compose.local.yaml` gives the local stack the
+six switches, off, Billing's trust of the automation key and Automation's Billing address;
+`compose/.env.example` lists the switches.
+
+Enforcement is best effort on lower-bound counts. A count misses the calls and runs whose events
+were given up or dropped by the retention of `EVENTS` ([monthly counters](messaging.md#monthly-counters)),
+the gateway and Automation keep a status 30 to 60 seconds, and both serve or run whenever Billing
+cannot answer, a metering switch off included. Calls and runs can therefore exceed an allowance;
+neither switch should be read as a hard limit.
+
+#### Quota enforcement enable order
+
+Each step needs the previous one in the environment, on every replica, and the
+[usage metering](#usage-metering-enable-order) enabled: the monthly crossings and the quota status
+are computed from its counters, and Billing answers the quota status `503` while a metering switch
+is off.
+
+1. **Broker, keys and switches.** This repository's grants, applied by the agent (the broker
+   restarts with the new `NATS_SERVER_CONF_SHA256`): `notification-service__notify-quota-threshold-v2`
+   on the `notification` user and `organization-service__record-quota-threshold-v2` on the
+   `organization` user, both filtered on `evt.quota.threshold-reached.v2`, which `billing` already
+   publishes under `evt.quota.>`; and, on the `organization` user, the v1 audit durables
+   `organization-service__record-subscription-change` (`evt.subscription.changed.v1`) and
+   `organization-service__record-quota-threshold` (`evt.quota.threshold-reached.v1`). Each
+   environment's secrets hold the automation key pair (above) and set the six switches to `false`.
+2. **Billing release.** The billing-service release with the quota status and the threshold v2
+   (Cadenway/cadenway-billing-service#40) runs everywhere, with
+   `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` set. `BILLING_QUOTA_THRESHOLD_V2_ENABLED` stays
+   off.
+3. **Audit and alert consumers.** The organization-service release with the billing audit
+   consumers (Cadenway/cadenway-organization-service#62, which also has the v1 ones of #59) runs;
+   then set `AUDIT_LOG_BILLING_EVENTS_ENABLED=true` and `AUDIT_LOG_QUOTA_V2_ENABLED=true`. The v1
+   switch is independent of the rest of this order and may be set any time after step 1: its
+   consumers read facts billing-service already publishes. Both start from what `EVENTS` holds and
+   skip the facts older than the audit log. The notification-service release with the v2 alert
+   consumer (Cadenway/cadenway-notification-service `feat/quota-alerts-v2`) runs; then set
+   `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED=true`. Never after step 4: the alert consumer starts with
+   new events, so a crossing published before it exists never alerts. The v1 alert consumer keeps
+   running: seats and storage keep their v1 alerts, and the twins alert once.
+4. **Billing publishes v2.** Set `BILLING_QUOTA_THRESHOLD_V2_ENABLED=true` on every replica at once,
+   in one commit of the environment's secrets: a replica with the switch off records no monthly
+   crossing for the counts it handles. Prefer the start of a UTC month: a month crosses only when a
+   count moves from below 80 % of the allowance to at least 80 % while the switch is on, so an
+   organization already above 80 % when it turns on gets no alert and no audit entry until the next
+   month (or a plan change that raises its allowance above its count).
+5. **API calls.** With `API_USAGE_METERING_ENABLED=true` (metering step 3), the api-gateway release
+   with the allowance (Cadenway/cadenway-api-gateway#70) runs everywhere; then set
+   `API_CALLS_QUOTA_ENFORCED=true`. The gateway refuses to start with enforcement on and metering
+   off, so turn metering off only after enforcement.
+6. **Automation runs.** The automation-service release with execution claims and the run allowance
+   (Cadenway/cadenway-automation-service#37, migration `0006_automation_run_claims`) runs on every
+   replica, and Billing trusts its key (step 2); then set `AUTOMATION_RUNS_QUOTA_ENFORCED=true`.
+
+Rollback.
+
+- `API_CALLS_QUOTA_ENFORCED`: remove the line or set `false`; the gateway keeps no state of it.
+- `AUTOMATION_RUNS_QUOTA_ENFORCED`: once it has been on, never roll automation-service back below
+  Cadenway/cadenway-automation-service#37 while undecided execution claims exist: an older release
+  executes a claim still waiting for its quota decision. Set the switch to `false` on every replica
+  first, then drain the undecided claims with the SQL of the automation module's rollback steps
+  (`src/modules/automations/MODULE.md` of automation-service, "Rollout and rollback of the execution
+  claims"), run as the migrator role until the count is 0, and only then roll the release back.
+- `BILLING_QUOTA_THRESHOLD_V2_ENABLED`: setting it `false` stops new monthly crossings; the pending
+  ones are confirmed once it is on again, and a crossing in between is not recorded for that month.
+- `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`: turn off only after
+  billing's switch, or the v2 crossings published meanwhile wait in `EVENTS` for at most seven
+  days. Their durables stay on the broker until an operator removes them; keep the grants until no
+  running release uses them.
+- `AUDIT_LOG_BILLING_EVENTS_ENABLED`: remove the line or set `false`; the facts published meanwhile
+  wait in `EVENTS` and are recorded when it is on again, within the seven days of the stream. The
+  v1 and v2 quota consumers never record one crossing twice, and turning either off loses nothing
+  the other records.
+
+Watch the two v2 consumers with the [consumer checks](messaging.md#watching-the-consumers), as the
+counters.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the
 [broker](messaging.md#secrets), `secrets.sops.env` of each environment holds:
 
-| Variable                                                                                                                                                                                                                                                                                     | Used by                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                            |
-| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                                  |
-| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                            |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                        |
-| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                             |
-| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout))       |
-| `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | storage-service, and billing-service, which trusts it ([billing rollout](#billing-rollout)) |
-| `STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED`, `STORAGE_BILLING_SERVICE_URL`                                                                                                                                                                                                                  | storage-service, at step 4 of the [enable order](#enable-order)                             |
-| `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                       |
-| `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                        |
-| `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                 |
+| Variable                                                                                                                                                                                                                                                                                     | Used by                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                                                                                     |
+| `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                                                                                           |
+| `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                                                                                     |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                                                                                 |
+| `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                                                                                      |
+| `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout))                                                                |
+| `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | storage-service, and billing-service, which trusts it ([billing rollout](#billing-rollout))                                                          |
+| `STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED`, `STORAGE_BILLING_SERVICE_URL`                                                                                                                                                                                                                  | storage-service, at step 4 of the [enable order](#enable-order)                                                                                      |
+| `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                                                                                |
+| `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                                                                                 |
+| `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                                                                          |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                 | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts)) |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are
 edited in one place. JSON values need no quoting in the file: the agent writes each value between
