@@ -14,7 +14,7 @@ refused.
 | User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))           |
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
 | `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                   |
-| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | eight on `EVENTS`                            |
+| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | ten on `EVENTS`                              |
 | `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | eight on `EVENTS`                            |
 | `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                              |
 | `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                  |
@@ -162,6 +162,8 @@ their feature switch or source connections are configured; the grants are presen
 | Backend                | Durable                                                    | Filter                                                 | Publisher      |
 | ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------ | -------------- |
 | `organization-service` | `organization-service__project-seat-entitlement`           | `evt.subscription.changed.v1`                          | `billing`      |
+| `organization-service` | `organization-service__record-subscription-change`         | `evt.subscription.changed.v1`                          | `billing`      |
+| `organization-service` | `organization-service__record-quota-threshold`             | `evt.quota.threshold-reached.v1`                       | `billing`      |
 | `organization-service` | `organization-service__record-quota-threshold-v2`          | `evt.quota.threshold-reached.v2`                       | `billing`      |
 | `billing-service`      | `billing-service__register-organization`                   | `evt.organization.created.v1`                          | `organization` |
 | `billing-service`      | `billing-service__record-member-joined`                    | `evt.member.joined.v1`                                 | `organization` |
@@ -371,9 +373,12 @@ in v2 only. Two consumers read it, each started by its own switch
   monthly crossings in the audit log; it acknowledges the seat and storage twins without an entry.
   It starts from what `EVENTS` holds and ignores what precedes its release.
 
-Neither is part of a rebuild latch. The v1 audit consumers of organization-service
-(`organization-service__record-subscription-change`, `organization-service__record-quota-threshold`,
-behind `AUDIT_LOG_BILLING_EVENTS_ENABLED`) are not granted yet.
+organization-service also records the v1 billing facts, behind `AUDIT_LOG_BILLING_EVENTS_ENABLED`,
+independent of `AUDIT_LOG_QUOTA_V2_ENABLED`: `organization-service__record-subscription-change`
+(`evt.subscription.changed.v1`, apart from the seat projection's consumer of the same subject) and
+`organization-service__record-quota-threshold` (`evt.quota.threshold-reached.v1`, the seat and
+storage crossings). Both start from what `EVENTS` holds and ignore the facts that precede the
+release with the audit log. None of these consumers is part of a rebuild latch.
 
 ### Adding a consumer
 

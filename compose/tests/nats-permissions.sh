@@ -30,6 +30,8 @@ readonly REFUSED='Permissions Violation'
 # this list and the configuration differ, so a grant always comes with its test.
 readonly CONSUMERS='
 organization EVENTS organization-service__project-seat-entitlement evt.subscription.changed.v1 billing identity
+organization EVENTS organization-service__record-subscription-change evt.subscription.changed.v1 billing task
+organization EVENTS organization-service__record-quota-threshold evt.quota.threshold-reached.v1 billing search
 organization EVENTS organization-service__record-quota-threshold-v2 evt.quota.threshold-reached.v2 billing notification
 billing EVENTS billing-service__register-organization evt.organization.created.v1 organization identity
 billing EVENTS billing-service__record-member-joined evt.member.joined.v1 organization identity
@@ -804,7 +806,6 @@ for row in \
   'notification EVENTS_RESTRICTED notification-service__audit-code restricted.one-time-code.issued.v1' \
   'notification EVENTS_RESTRICTED notification-service__email-sales-request-v2 restricted.sales-request.submitted.v1' \
   'billing EVENTS billing-service__count-api-calls evt.api-usage.recorded.v1' \
-  'organization EVENTS organization-service__record-quota-threshold evt.quota.threshold-reached.v1' \
   'notification EVENTS notification-service__notify-monthly-quota-threshold evt.quota.threshold-reached.v2' \
   'search EVENTS search-service__index-task evt.task.created.v1' \
   'realtime-gateway EVENTS realtime-gateway__relay-task evt.task.created.v1'; do

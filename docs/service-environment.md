@@ -422,14 +422,15 @@ automation-service skips executions over the monthly run allowance. Both read
 
 Every switch is declared by its service with a default that keeps it off:
 
-| Variable in `secrets.sops.env`                  | Read by                                                | Definition default | Locally | Starts                                                                                                      |
-| ----------------------------------------------- | ------------------------------------------------------ | ------------------ | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`            | billing-service                                        | `false`            | `false` | The monthly crossings and the publication of `quota.threshold-reached.v2`                                   |
-| `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`          | notification-service, as `QUOTA_ALERTS_V2_ENABLED`     | `false`            | `false` | `notification-service__notify-quota-threshold-v2`, the alerts of the monthly allowances                     |
-| `AUDIT_LOG_QUOTA_V2_ENABLED`                    | organization-service                                   | `false`            | `false` | `organization-service__record-quota-threshold-v2`, the audit entries of the monthly crossings               |
-| `API_CALLS_QUOTA_ENFORCED`                      | api-gateway                                            | `false`            | `false` | The monthly API call allowance; requires `API_USAGE_METERING_ENABLED`, or the gateway refuses to start      |
-| `AUTOMATION_RUNS_QUOTA_ENFORCED`                | automation-service                                     | `false`            | `false` | The monthly run allowance, read at `BILLING_SERVICE_URL`                                                    |
-| `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | billing-service, beside its `api-gateway` trusted keys | empty              | set     | Billing's trust of the issuer `automation-service` for `getBillingQuotaStatusInternal`; not a switch, a key |
+| Variable in `secrets.sops.env`                  | Read by                                                | Definition default | Locally | Starts                                                                                                                                                                       |
+| ----------------------------------------------- | ------------------------------------------------------ | ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`            | billing-service                                        | `false`            | `false` | The monthly crossings and the publication of `quota.threshold-reached.v2`                                                                                                    |
+| `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`          | notification-service, as `QUOTA_ALERTS_V2_ENABLED`     | `false`            | `false` | `notification-service__notify-quota-threshold-v2`, the alerts of the monthly allowances                                                                                      |
+| `AUDIT_LOG_BILLING_EVENTS_ENABLED`              | organization-service                                   | `false`            | `false` | `organization-service__record-subscription-change` and `organization-service__record-quota-threshold`, the audit entries of plan changes and seat and storage crossings (v1) |
+| `AUDIT_LOG_QUOTA_V2_ENABLED`                    | organization-service                                   | `false`            | `false` | `organization-service__record-quota-threshold-v2`, the audit entries of the monthly crossings                                                                                |
+| `API_CALLS_QUOTA_ENFORCED`                      | api-gateway                                            | `false`            | `false` | The monthly API call allowance; requires `API_USAGE_METERING_ENABLED`, or the gateway refuses to start                                                                       |
+| `AUTOMATION_RUNS_QUOTA_ENFORCED`                | automation-service                                     | `false`            | `false` | The monthly run allowance, read at `BILLING_SERVICE_URL`                                                                                                                     |
+| `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | billing-service, beside its `api-gateway` trusted keys | empty              | set     | Billing's trust of the issuer `automation-service` for `getBillingQuotaStatusInternal`; not a switch, a key                                                                  |
 
 automation-service reaches Billing at `BILLING_SERVICE_URL`, one of the ten `<NAME>_SERVICE_URL`
 that Ansible already writes on each host, and signs with the key pair it already holds
@@ -439,7 +440,7 @@ which every environment's secrets already hold for task-service and notification
 needs no new key. An environment that lacks the pair gets only the two
 `AUTOMATION_SERVICE_INTERNAL_TOKEN_*` lines of an `internal-token-keys --print` run
 ([keys](#keys-of-staging-and-production)). `compose/compose.local.yaml` gives the local stack the
-five switches, off, Billing's trust of the automation key and Automation's Billing address;
+six switches, off, Billing's trust of the automation key and Automation's Billing address;
 `compose/.env.example` lists the switches.
 
 Enforcement is best effort on lower-bound counts. A count misses the calls and runs whose events
@@ -459,19 +460,24 @@ is off.
    restarts with the new `NATS_SERVER_CONF_SHA256`): `notification-service__notify-quota-threshold-v2`
    on the `notification` user and `organization-service__record-quota-threshold-v2` on the
    `organization` user, both filtered on `evt.quota.threshold-reached.v2`, which `billing` already
-   publishes under `evt.quota.>`. Each environment's secrets hold the automation key pair (above)
-   and set the five switches to `false`.
+   publishes under `evt.quota.>`; and, on the `organization` user, the v1 audit durables
+   `organization-service__record-subscription-change` (`evt.subscription.changed.v1`) and
+   `organization-service__record-quota-threshold` (`evt.quota.threshold-reached.v1`). Each
+   environment's secrets hold the automation key pair (above) and set the six switches to `false`.
 2. **Billing release.** The billing-service release with the quota status and the threshold v2
    (Cadenway/cadenway-billing-service#40) runs everywhere, with
    `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` set. `BILLING_QUOTA_THRESHOLD_V2_ENABLED` stays
    off.
-3. **Consumers of v2.** The notification-service release with the v2 alert consumer
-   (Cadenway/cadenway-notification-service `feat/quota-alerts-v2`) runs; then set
-   `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED=true`. The organization-service release with the v2 audit
-   consumer (Cadenway/cadenway-organization-service `feat/audit-quota-threshold-v2`) runs; then set
-   `AUDIT_LOG_QUOTA_V2_ENABLED=true`. Never after step 4: the alert consumer starts with new events,
-   so a crossing published before it exists never alerts. The v1 alert consumer keeps running:
-   seats and storage keep their v1 alerts, and the twins alert once.
+3. **Audit and alert consumers.** The organization-service release with the billing audit
+   consumers (Cadenway/cadenway-organization-service#62, which also has the v1 ones of #59) runs;
+   then set `AUDIT_LOG_BILLING_EVENTS_ENABLED=true` and `AUDIT_LOG_QUOTA_V2_ENABLED=true`. The v1
+   switch is independent of the rest of this order and may be set any time after step 1: its
+   consumers read facts billing-service already publishes. Both start from what `EVENTS` holds and
+   skip the facts older than the audit log. The notification-service release with the v2 alert
+   consumer (Cadenway/cadenway-notification-service `feat/quota-alerts-v2`) runs; then set
+   `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED=true`. Never after step 4: the alert consumer starts with
+   new events, so a crossing published before it exists never alerts. The v1 alert consumer keeps
+   running: seats and storage keep their v1 alerts, and the twins alert once.
 4. **Billing publishes v2.** Set `BILLING_QUOTA_THRESHOLD_V2_ENABLED=true` on every replica at once,
    in one commit of the environment's secrets: a replica with the switch off records no monthly
    crossing for the counts it handles. Prefer the start of a UTC month: a month crosses only when a
@@ -501,6 +507,10 @@ Rollback.
   billing's switch, or the v2 crossings published meanwhile wait in `EVENTS` for at most seven
   days. Their durables stay on the broker until an operator removes them; keep the grants until no
   running release uses them.
+- `AUDIT_LOG_BILLING_EVENTS_ENABLED`: remove the line or set `false`; the facts published meanwhile
+  wait in `EVENTS` and are recorded when it is on again, within the seven days of the stream. The
+  v1 and v2 quota consumers never record one crossing twice, and turning either off loses nothing
+  the other records.
 
 Watch the two v2 consumers with the [consumer checks](messaging.md#watching-the-consumers), as the
 counters.
@@ -523,7 +533,7 @@ Besides those of the [database](database.md#variables) and of the
 | `BILLING_STRIPE_API_KEY`, `BILLING_STRIPE_WEBHOOK_SECRETS`, `BILLING_STRIPE_INVOICE_CURSOR_KEY`, and the billing switches and settings of its step                                                                                                                                           | billing-service ([billing rollout](#billing-rollout))                                                                                                |
 | `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                                                                                 |
 | `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                                                                          |
-| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                                                     | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts)) |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                 | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts)) |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are
 edited in one place. JSON values need no quoting in the file: the agent writes each value between

@@ -270,8 +270,10 @@ services:
       BILLING_AUTHORITY_CURSOR_SECRET: ${ORGANIZATION_BILLING_AUTHORITY_CURSOR_SECRET}
       ORGANIZATION_SEAT_QUOTA_ENABLED: ${ORGANIZATION_SEAT_QUOTA_ENABLED:-false}
       ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: ${ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED:-false}
-      # The audit entries of the monthly threshold crossings (quota.threshold-reached.v2) stay off
-      # unless compose/.env sets it (docs/service-environment.md#quota-enforcement-and-alerts).
+      # The audit entries of billing facts stay off unless compose/.env sets them
+      # (docs/service-environment.md#quota-enforcement-and-alerts): plan changes and seat and
+      # storage crossings (v1), then the monthly threshold crossings (quota.threshold-reached.v2).
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: ${AUDIT_LOG_BILLING_EVENTS_ENABLED:-false}
       AUDIT_LOG_QUOTA_V2_ENABLED: ${AUDIT_LOG_QUOTA_V2_ENABLED:-false}
       INTERNAL_TOKEN_AUDIENCE: organization-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
