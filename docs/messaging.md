@@ -508,13 +508,15 @@ an observability stack does, an operator runs these checks on each host, in the 
 container as the `admin` user, at least daily, and every 30 minutes while
 `BILLING_SALES_REQUESTS_ENABLED` is on (see the one-hour window below). Each one only reads.
 
-| Durable                                           | Stream              | Lost when it stops                       | Warn when                 | Act now when              |
-| ------------------------------------------------- | ------------------- | ---------------------------------------- | ------------------------- | ------------------------- |
-| `notification-service__email-sales-request`       | `EVENTS_RESTRICTED` | after one hour: the sales e-mail         | pending, idle over 10 min | pending, idle over 30 min |
-| `billing-service__count-api-usage`                | `EVENTS`            | after seven days or 1 GiB: API calls     | pending, idle over 15 min | pending, idle over 24 h   |
-| `billing-service__count-automation-runs`          | `EVENTS`            | after seven days or 1 GiB: runs          | pending, idle over 15 min | pending, idle over 24 h   |
-| `notification-service__notify-quota-threshold-v2` | `EVENTS`            | after seven days or 1 GiB: alerts        | pending, idle over 1 h    | pending, idle over 24 h   |
-| `organization-service__record-quota-threshold-v2` | `EVENTS`            | after seven days or 1 GiB: audit entries | pending, idle over 1 h    | pending, idle over 24 h   |
+| Durable                                            | Stream              | Lost when it stops                       | Warn when                 | Act now when              |
+| -------------------------------------------------- | ------------------- | ---------------------------------------- | ------------------------- | ------------------------- |
+| `notification-service__email-sales-request`        | `EVENTS_RESTRICTED` | after one hour: the sales e-mail         | pending, idle over 10 min | pending, idle over 30 min |
+| `billing-service__count-api-usage`                 | `EVENTS`            | after seven days or 1 GiB: API calls     | pending, idle over 15 min | pending, idle over 24 h   |
+| `billing-service__count-automation-runs`           | `EVENTS`            | after seven days or 1 GiB: runs          | pending, idle over 15 min | pending, idle over 24 h   |
+| `notification-service__notify-quota-threshold-v2`  | `EVENTS`            | after seven days or 1 GiB: alerts        | pending, idle over 1 h    | pending, idle over 24 h   |
+| `organization-service__record-quota-threshold-v2`  | `EVENTS`            | after seven days or 1 GiB: audit entries | pending, idle over 1 h    | pending, idle over 24 h   |
+| `organization-service__record-subscription-change` | `EVENTS`            | after seven days or 1 GiB: audit entries | pending, idle over 1 h    | pending, idle over 24 h   |
+| `organization-service__record-quota-threshold`     | `EVENTS`            | after seven days or 1 GiB: audit entries | pending, idle over 1 h    | pending, idle over 24 h   |
 
 "Pending, idle" means `num_pending + num_ack_pending` above 0 while `ack_floor.last_active`, the
 last time the acknowledgement floor moved, is older than the limit. A consumer with nothing pending
@@ -528,7 +530,8 @@ consumer that does not exist yet (its switch is off) makes `nats` fail with
 
 ```bash
 for durable in billing-service__count-api-usage billing-service__count-automation-runs \
-  notification-service__notify-quota-threshold-v2 organization-service__record-quota-threshold-v2; do
+  notification-service__notify-quota-threshold-v2 organization-service__record-quota-threshold-v2 \
+  organization-service__record-subscription-change organization-service__record-quota-threshold; do
   docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS "$1" --json | jq -r \
     "[.name, .num_pending, .num_ack_pending, .num_redelivered, .ack_floor.last_active] | @tsv"' \
     - "$durable"
@@ -538,13 +541,14 @@ docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS_RESTRICTED 
   "[.name, .num_pending, .num_ack_pending, .num_redelivered, .ack_floor.last_active] | @tsv"'
 ```
 
-Any dead letter of these durables is a lost count, alert, audit entry or sales e-mail, never only a
-delay: act on the first one. List them by durable (a wildcard covers whole tokens only), with their
-message counts:
+Any dead letter of these durables is a lost count, alert, audit entry or sales e-mail until it is
+recovered, never only a delay: act on the first one. List them by durable (a wildcard covers whole
+tokens only), with their message counts:
 
 ```bash
 for durable in billing-service__count-api-usage billing-service__count-automation-runs \
   notification-service__notify-quota-threshold-v2 organization-service__record-quota-threshold-v2 \
+  organization-service__record-subscription-change organization-service__record-quota-threshold \
   notification-service__email-sales-request; do
   docker compose exec -T nats-streams nats stream subjects EVENTS_DLQ "dlq.$durable.>"
 done
@@ -554,8 +558,27 @@ Then read them with `nats stream view EVENTS_DLQ --subject 'dlq.<durable>.>'`. A
 letter names the organization and the month whose count it left out: that month's count stays a
 lower bound ([monthly counters](#monthly-counters)). A sales request's dead letter is recovered
 from billing-service's records within 30 days ([billing rollout](service-environment.md#enable-order)).
-An alert or audit dead letter is replayed by the operator once its cause is fixed, as the owning
-service documents.
+
+An audit or alert dead letter is a missing audit entry or alert until it is replayed. The audit
+consumers give a message up only after 32 deliveries over about 25 h 43 min, so read the service's
+logs for the cause and fix it first. Then, while the copy is still in `EVENTS_DLQ` (30 days, or
+less if the stream reaches 256 MiB):
+
+1. Read the copy with `nats stream view EVENTS_DLQ --subject 'dlq.<durable>.>'`: the original
+   subject is what follows `dlq.<durable>.`, the body is the event, and the headers are the original
+   ones plus the `Cadenway-Dead-Letter-*` diagnostics of the dead-letter worker.
+2. Publish the body again on the original subject, as the `admin` user, with the original headers
+   and without the `Cadenway-Dead-Letter-*` ones. Every consumer of that subject receives it again.
+   The audit consumers record an event id once (unique per organization and source event), and the
+   quota alerts are keyed by crossing, so only the consumer that gave it up acts; before replaying
+   an event other services also consume, such as `subscription.changed.v1`, check with their owners
+   that a repeated event id changes nothing for them.
+3. Run the lag check again: the consumer acknowledges the replay, and no new dead letter appears
+   for it.
+
+Past 30 days the copy is gone and the entry or alert is lost for good: the audit log never shows
+that fact. Note it in the environment's incident record with the durable, the organization id, the
+event id, its name and `occurredAt`, so that a later reader of the audit log knows the gap exists.
 
 ## Realtime authorization advisories
 
