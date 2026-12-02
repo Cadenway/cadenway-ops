@@ -11,21 +11,21 @@ retries) belong to cadenway-service-kit. This page is what the broker enforces.
 `compose/nats/nats-server.conf` declares one user per backend. A connection without a user is
 refused.
 
-| User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))             |
-| ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                     |
-| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | seven on `EVENTS`                              |
-| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`                                                                                                                     | six on `EVENTS`                                |
-| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                                |
-| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                    |
-| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                               |
-| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | twenty on `EVENTS`, two on `EVENTS_RESTRICTED` |
-| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                                |
-| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                                |
-| `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                                 |
-| `api-gateway`      | API gateway               | `evt.api-usage.>`                                                                                                                                                        | nothing                                        |
-| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                       |
-| `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                     |
+| User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))               |
+| ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
+| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                       |
+| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | seven on `EVENTS`                                |
+| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | six on `EVENTS`                                  |
+| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                                  |
+| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                      |
+| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                                 |
+| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | twenty on `EVENTS`, three on `EVENTS_RESTRICTED` |
+| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                                  |
+| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                                  |
+| `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                                   |
+| `api-gateway`      | API gateway               | `evt.api-usage.>`                                                                                                                                                        | nothing                                          |
+| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                         |
+| `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                       |
 
 A subject is `evt.<event-name>`. The entity normally decides who may publish; the shared
 `intake` prefix uses exact event subjects for its two owners. The lists above are the events each service declares in its `AGENTS.md`, plus the
@@ -121,6 +121,7 @@ release that adds them (see [adding a consumer](#adding-a-consumer)):
 | `notification`     | `notification-service__request-two-step-email`               | `EVENTS`            | `evt.user.two-step-verification-changed.v1` | identity     | The two-step verification security e-mail                                        |
 | `notification`     | `notification-service__request-code-email`                   | `EVENTS_RESTRICTED` | `restricted.one-time-code.issued.v1`        | identity     | The code e-mail (see [restricted events](#restricted-events))                    |
 | `notification`     | `notification-service__request-password-reset-email`         | `EVENTS_RESTRICTED` | `restricted.password-reset-link.issued.v1`  | identity     | The password reset e-mail (see [restricted events](#restricted-events))          |
+| `notification`     | `notification-service__email-sales-request`                  | `EVENTS_RESTRICTED` | `restricted.sales-request.submitted.v1`     | billing      | The Enterprise sales request e-mail, with `SALES_CONTACT_EMAIL`                  |
 | `realtime-gateway` | `realtime-gateway__relay-session-revoked`                    | `EVENTS`            | `evt.session.revoked.v1`                    | identity     | Closing the sockets of a revoked session (invalidation)                          |
 | `realtime-gateway` | `realtime-gateway__relay-session-organization-changed`       | `EVENTS`            | `evt.session.organization-changed.v1`       | identity     | Closing the sockets of a session that switched organization (invalidation)       |
 | `realtime-gateway` | `realtime-gateway__relay-member-removed`                     | `EVENTS`            | `evt.member.removed.v1`                     | organization | Closing the sockets of a removed member (invalidation)                           |
@@ -361,18 +362,23 @@ to your checkout of `nats-server.conf` and recreate the broker
 ## Restricted events
 
 The identity events that carry a single-use code or link for a security e-mail (sign-in code,
-reset link) must reach notification-service only. A subscription permission alone would not keep
-them private: a message stored in a stream is also read by its sequence, a right granted per
-stream, which the dead-letter worker needs on every stream it copies from. They therefore live
-outside `evt.>`, in a stream of their own, with its own short retention:
+reset link) must reach notification-service only, and so must the Enterprise sales request of
+billing-service, which carries the requester's contact details and message for the sales mailbox.
+A subscription permission alone would not keep them private: a message stored in a stream is also
+read by its sequence, a right granted per stream, which the dead-letter worker needs on every
+stream it copies from. They therefore live outside `evt.>`, in a stream of their own, with its own
+short retention:
 
 - subject `restricted.<event-name>`, stream `EVENTS_RESTRICTED`;
-- `identity` is the only user that publishes on `restricted.>`;
+- `identity` publishes on `restricted.>`, and `billing` on `restricted.sales-request.submitted.v1`
+  only; `billing` also reads the stream information, which the kit checks at start-up;
 - `notification` is the only user granted a consumer on `EVENTS_RESTRICTED`, and the only one that
   may read one of its messages by sequence. Nobody may subscribe to `restricted.>`.
 
-The contracts mark an event restricted (`RESTRICTED_EVENT_NAMES` of `@cadenway/contracts`, today
-`one-time-code.issued.v1` and `password-reset-link.issued.v1`), and `@cadenway/nest-messaging`
+The contracts mark an event restricted (`RESTRICTED_EVENT_NAMES` of the events module of each
+service in `@cadenway/contracts`, today `one-time-code.issued.v1` and
+`password-reset-link.issued.v1` for identity-service, `sales-request.submitted.v1` for
+billing-service), and `@cadenway/nest-messaging`
 publishes and consumes the events a service lists in `restrictedEvents` on `restricted.` and
 `EVENTS_RESTRICTED` instead of `evt.` and `EVENTS`.
 

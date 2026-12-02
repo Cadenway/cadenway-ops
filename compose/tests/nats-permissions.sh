@@ -115,6 +115,7 @@ notification EVENTS notification-service__request-deletion-cancelled-email evt.u
 notification EVENTS notification-service__request-two-step-email evt.user.two-step-verification-changed.v1 identity organization
 notification EVENTS_RESTRICTED notification-service__request-code-email restricted.one-time-code.issued.v1 identity identity
 notification EVENTS_RESTRICTED notification-service__request-password-reset-email restricted.password-reset-link.issued.v1 identity organization
+notification EVENTS_RESTRICTED notification-service__email-sales-request restricted.sales-request.submitted.v1 billing billing
 realtime-gateway EVENTS realtime-gateway__relay-session-revoked evt.session.revoked.v1 identity organization
 realtime-gateway EVENTS realtime-gateway__relay-session-organization-changed evt.session.organization-changed.v1 identity task
 realtime-gateway EVENTS realtime-gateway__relay-member-removed evt.member.removed.v1 organization notification
@@ -433,15 +434,21 @@ OUT=$(create_consumer api-gateway EVENTS api-gateway__spy evt.task.created.v1)
 check 'the API gateway cannot create a consumer' \
   '[[ $OUT == *"$REFUSED for Publish to \"$create\""* && $OUT != *CAD-482* ]]'
 
-echo '=== 6. the restricted events are published by identity and read by notification only'
+echo '=== 6. the restricted events are published by identity and billing, read by notification only'
 code=notification-service__request-code-email
 OUT=$(as identity request restricted.one-time-code.issued.v1 '{"code":"482913"}')
 check 'identity publishes a restricted event' '[[ $OUT == *"\"stream\":\"EVENTS_RESTRICTED\""* ]]'
 OUT=$(as task request restricted.one-time-code.issued.v1 '{}')
 check 'task cannot publish one' '[[ $OUT == *"$REFUSED for Publish"* ]]'
+OUT=$(as billing request restricted.one-time-code.issued.v1 '{}')
+check 'billing cannot publish a restricted event of identity: its sales request only' \
+  '[[ $OUT == *"$REFUSED for Publish"* ]]'
+OUT=$(as billing request '$JS.API.STREAM.INFO.EVENTS_RESTRICTED' '')
+check 'billing reads the information of the restricted stream' \
+  '[[ $OUT != *"$REFUSED"* && $OUT == *"\"name\":\"EVENTS_RESTRICTED\""* ]]'
 OUT=$(create_consumer notification EVENTS_RESTRICTED "$code" restricted.one-time-code.issued.v1)
 check 'notification creates its consumer' '[[ $OUT == *"\"name\":\"$code\""* && $OUT == *"\"num_pending\":1"* ]]'
-for user in identity task search realtime-gateway api-gateway; do
+for user in identity billing task search realtime-gateway api-gateway; do
   OUT=$(as "$user" sub 'restricted.>' --count 1)
   check "$user cannot subscribe to restricted.>" '[[ $OUT == *"$REFUSED for Subscription"* ]]'
   OUT=$(create_consumer "$user" EVENTS_RESTRICTED "${user}__spy" restricted.one-time-code.issued.v1)
@@ -774,6 +781,7 @@ for row in \
   'organization EVENTS organization-service__project-session-revoked evt.session.revoked.v1' \
   'notification EVENTS notification-service__request-member-email evt.member.joined.v1' \
   'notification EVENTS_RESTRICTED notification-service__audit-code restricted.one-time-code.issued.v1' \
+  'notification EVENTS_RESTRICTED notification-service__email-sales-request-v2 restricted.sales-request.submitted.v1' \
   'search EVENTS search-service__index-task evt.task.created.v1' \
   'realtime-gateway EVENTS realtime-gateway__relay-task evt.task.created.v1'; do
   read -r user stream consumer filter <<<"$row"
