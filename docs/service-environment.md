@@ -189,7 +189,7 @@ internal network, the same in every environment.
 
 `S3_ENDPOINT` is where the service reaches the object storage; `S3_PUBLIC_ENDPOINT` is the host the
 browser follows in a signed URL. They differ on a workstation only (`http://garage:3900` and
-`http://s3.cadenway.localhost`).
+`http://s3.cadenway.localhost:<TRAEFIK_HTTP_PORT>`, signed without the port when it is 80).
 
 ### Realtime relays
 
@@ -865,11 +865,28 @@ s3 delete-object --bucket <bucket> --key import-sources/ops-check/copy
 rm probe.txt probe-copy.txt
 ```
 
-On a versioned bucket (status `Enabled` or `Suspended`), also run
-`s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/` and
-`s3 delete-object --bucket <bucket> --key <key> --version-id <id>` for each version and delete
-marker it lists, until it lists none. Every command must succeed; an `AccessDenied` names the action
-still missing.
+On a versioned bucket (status `Enabled` or `Suspended`), storage-service reads and copies one exact
+version and erases every version, so also check those actions on the probe's own version:
+
+```bash
+printf 'probe' >probe.txt
+version=$(s3 put-object --bucket <bucket> --key import-sources/ops-check/probe --body probe.txt \
+  --query VersionId --output text)
+s3 get-object --bucket <bucket> --key import-sources/ops-check/probe --version-id "$version" \
+  probe-version.txt
+s3 copy-object --bucket <bucket> --key import-sources/ops-check/copy \
+  --copy-source "<bucket>/import-sources/ops-check/probe?versionId=$version"
+s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/ \
+  --query '{versions: Versions[].[Key, VersionId], markers: DeleteMarkers[].[Key, VersionId]}'
+# Then, for each key and version id listed above, versions and delete markers alike:
+s3 delete-object --bucket <bucket> --key <key> --version-id <version id>
+# Finally, the listing shows no version and no marker left:
+s3 list-object-versions --bucket <bucket> --prefix import-sources/ops-check/
+rm probe.txt probe-version.txt
+```
+
+Every command of both blocks must succeed before the release is deployed; an `AccessDenied` names
+the action still missing, and a version left behind means `s3:DeleteObjectVersion` is.
 
 The browser posts the file to `STORAGE_S3_PUBLIC_ENDPOINT` from the web application's origin, a
 signed form like an attachment upload: the bucket needs a CORS rule allowing `POST` from
@@ -882,7 +899,9 @@ Locally, storage-service uses the default key of the Garage bucket, which reads,
 versioning (`GetBucketVersioning` answers without a status), so the version actions, which it does
 not implement, are never called. Garage has no command for the CORS of a bucket: the local Traefik
 answers it for `http://app.cadenway.localhost`, with or without the `TRAEFIK_HTTP_PORT` of the
-stack (`garage-cors` in `compose/compose.local.yaml`).
+stack (`garage-cors` in `compose/compose.local.yaml`). `STORAGE_S3_PUBLIC_ENDPOINT` of
+`compose/.env.example` carries that port too, so a second stack on another port signs URLs that
+reach its own Garage; the S3 client drops the default port 80 from what it signs.
 
 #### Onboarding import enable order
 

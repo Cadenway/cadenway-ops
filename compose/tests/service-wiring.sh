@@ -99,6 +99,8 @@ OUT=$(node_run --input-type=module - <<'JS'
 import { readFileSync } from 'node:fs';
 
 const { services } = JSON.parse(readFileSync('/work/config.json', 'utf8'));
+// The same stack rendered on Traefik port 8080.
+const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -265,7 +267,7 @@ if (garage['traefik.http.routers.garage.middlewares'] !== 'garage-cors' ||
     !garage['traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods'].split(',').includes('POST')) {
   fail('Garage CORS');
 }
-const ported = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services.garage.labels;
+const ported = portedStack.garage.labels;
 if (corsOrigins(ported) !== 'http://app.cadenway.localhost,http://app.cadenway.localhost:8080') {
   fail('Garage CORS on another Traefik port');
 }
@@ -294,7 +296,12 @@ const receipt = JSON.parse(services['storage-service'].environment.STORAGE_UPLOA
 if (receipt.keys.length !== 1 || receipt.activeKeyId !== receipt.keys[0].id || Buffer.from(receipt.keys[0].key, 'base64url').length !== 32 || Buffer.from(receipt.keys[0].key, 'base64url').toString('base64url') !== receipt.keys[0].key) fail('storage receipt keyring');
 const storage = services['storage-service'].environment;
 if (storage.S3_ENDPOINT !== 'http://garage:3900') fail('storage endpoint');
-if (storage.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost') fail('storage public endpoint');
+// The public endpoint carries the Traefik port, which the S3 client drops from signed URLs when it
+// is the default one, so a second stack on another port signs URLs that reach its own Garage.
+if (storage.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost:80') fail('storage public endpoint');
+if (portedStack['storage-service'].environment.S3_PUBLIC_ENDPOINT !== 'http://s3.cadenway.localhost:8080') {
+  fail('storage public endpoint on another Traefik port');
+}
 if (storage.S3_BUCKET !== 'cadenway-local' || !storage.S3_ACCESS_KEY_ID.startsWith('GK')) fail('bucket');
 const notification = services['notification-service'].environment;
 if (notification.SMTP_HOST !== 'mailpit' || notification.SMTP_PORT !== '1025') fail('SMTP');
