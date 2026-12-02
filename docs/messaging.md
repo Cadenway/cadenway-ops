@@ -13,18 +13,18 @@ refused.
 
 | User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))           |
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
-| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                   |
+| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | seven consumers on `EVENTS`                  |
 | `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | ten on `EVENTS`                              |
-| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | eight on `EVENTS`                            |
-| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                              |
-| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                  |
-| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                             |
-| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | 21 on `EVENTS`, three on `EVENTS_RESTRICTED` |
-| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                              |
-| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                              |
-| `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                               |
+| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | nine on `EVENTS`                             |
+| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | nine on `EVENTS`                             |
+| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | three on `EVENTS`                            |
+| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | 12 on `EVENTS`                               |
+| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | 24 on `EVENTS`, three on `EVENTS_RESTRICTED` |
+| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | five on `EVENTS`                             |
+| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | four on `EVENTS`                             |
+| `search`           | search-service            | nothing                                                                                                                                                                  | 32 on `EVENTS`                               |
 | `api-gateway`      | API gateway               | `evt.api-usage.recorded.v1`                                                                                                                                              | nothing                                      |
-| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                     |
+| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 35 consumers on `EVENTS`                     |
 | `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                   |
 
 A subject is `evt.<event-name>`. The entity normally decides who may publish; the shared
@@ -231,7 +231,9 @@ their feature switch or source connections are configured; the grants are presen
 | `search-service`       | `search-service__index-file-uploaded-v1`                   | `evt.file.uploaded.v1`                                 | `storage`      |
 | `search-service`       | `search-service__index-file-deleted-v1`                    | `evt.file.deleted.v1`                                  | `storage`      |
 
-Document and the API gateway declare no JetStream consumers. With `API_USAGE_METERING_ENABLED`, the
+The deletion consumers of ten services are listed apart, in
+[organization deletion](#organization-deletion). Document consumes nothing else, and the API
+gateway declares no JetStream consumer. With `API_USAGE_METERING_ENABLED`, the
 API gateway publishes `evt.api-usage.recorded.v1` to `EVENTS` directly, without an outbox: it sets
 `Nats-Msg-Id` to the
 event id, receives the acknowledgement of JetStream on `_INBOX.api-gateway`, and retries a window
@@ -379,6 +381,42 @@ independent of `AUDIT_LOG_QUOTA_V2_ENABLED`: `organization-service__record-subsc
 `organization-service__record-quota-threshold` (`evt.quota.threshold-reached.v1`, the seat and
 storage crossings). Both start from what `EVENTS` holds and ignore the facts that precede the
 release with the audit log. None of these consumers is part of a rebuild latch.
+
+### Organization deletion
+
+organization-service publishes the three deletion events of an organization under its
+`evt.organization.>` grant: `evt.organization.deletion-scheduled.v1`,
+`evt.organization.deletion-cancelled.v1` and `evt.organization.deleted.v1`, the last event of the
+organization (contract `asyncapi/organization-service.yaml`, "Ordering of the deletion events").
+Ten services consume them, each behind its own switch, off by default
+([enable order](service-environment.md#organization-deletion)); billing-service consumes the final
+deletion only. Every durable reads the whole retained stream (`deliverPolicy: 'all'`), and each
+service also recovers the final deletions it missed from organization-service's
+`GET /internal/v1/deleted-organizations` every 10 minutes (15 for notification-service), so a lost
+`organization.deleted.v1` is made up without the broker.
+
+| User               | Scheduling (`…deletion-scheduled.v1`)                         | Cancellation (`…deletion-cancelled.v1`)                       | Final deletion (`…deleted.v1`)                     | Switch                                       |
+| ------------------ | ------------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------- |
+| `identity`         | `identity-service__apply-organization-deletion-scheduled`     | `identity-service__apply-organization-deletion-cancelled`     | `identity-service__apply-organization-deleted`     | `IDENTITY_ORGANIZATION_DELETION_ENABLED`     |
+| `notification`     | `notification-service__apply-organization-deletion-scheduled` | `notification-service__apply-organization-deletion-cancelled` | `notification-service__apply-organization-deleted` | `NOTIFICATION_ORGANIZATION_DELETION_ENABLED` |
+| `task`             | `task-service__organization-deletion-scheduled`               | `task-service__organization-deletion-cancelled`               | `task-service__organization-deleted`               | `TASK_ORGANIZATION_DELETION_ENABLED`         |
+| `automation`       | `automation-service__organization-deletion-scheduled`         | `automation-service__organization-deletion-cancelled`         | `automation-service__organization-deleted`         | `AUTOMATION_ORGANIZATION_DELETION_ENABLED`   |
+| `integration`      | `integration-service__organization-deletion-scheduled`        | `integration-service__organization-deletion-cancelled`        | `integration-service__organization-deleted`        | `INTEGRATION_ORGANIZATION_DELETION_ENABLED`  |
+| `storage`          | `storage-service__record-organization-deletion-scheduled`     | `storage-service__record-organization-deletion-cancelled`     | `storage-service__erase-deleted-organization`      | `STORAGE_ORGANIZATION_DELETION_ENABLED`      |
+| `document`         | `document-service__organization-deletion-scheduled`           | `document-service__organization-deletion-cancelled`           | `document-service__organization-deleted`           | `DOCUMENT_ORGANIZATION_DELETION_ENABLED`     |
+| `search`           | `search-service__record-organization-deletion-scheduled-v1`   | `search-service__record-organization-deletion-cancelled-v1`   | `search-service__record-organization-deleted-v1`   | `SEARCH_ORGANIZATION_DELETION_ENABLED`       |
+| `realtime-gateway` | `realtime-gateway__record-organization-deletion-scheduled`    | `realtime-gateway__record-organization-deletion-cancelled`    | `realtime-gateway__record-organization-deleted`    | `REALTIME_ORGANIZATION_DELETION_ENABLED`     |
+| `billing`          | none                                                          | none                                                          | `billing-service__record-organization-deleted`     | `BILLING_ORGANIZATION_DELETION_ENABLED`      |
+
+The names come from each service's code on `main`: `<service>__<handler>`, the `handler` its
+deletion handler gives `EventConsumers.subscribe`. They do not follow one pattern (storage names
+its final deletion `erase-deleted-organization`, search adds `-v1`): copy them, never derive them.
+
+None of these 28 durables is part of a latch. The realtime ones gate no socket (the sockets of the
+organization already left through `session.organization-changed.v1`), and a Search or Billing
+deletion given up is recovered from the export, not by a rebuild:
+`compose/nats/ensure-streams.sh` does not list them, and `compose/tests/nats-permissions.sh` keeps
+`billing-service__record-organization-deleted` out of the Billing latch durables.
 
 ### Adding a consumer
 
@@ -579,6 +617,48 @@ less if the stream reaches 256 MiB):
 Past 30 days the copy is gone and the entry or alert is lost for good: the audit log never shows
 that fact. Note it in the environment's incident record with the durable, the organization id, the
 event id, its name and `occurredAt`, so that a later reader of the audit log knows the gap exists.
+
+### Organization deletion durables
+
+Once a service's deletion switch is on in an environment, its
+[deletion durables](#organization-deletion) join the daily check, with the same reading of
+"pending, idle": warn over 1 h, act over 24 h. A durable whose switch is still off does not exist
+(`could not select Consumer`), which is expected; once its switch is on, a missing durable is a
+service that failed to subscribe: read its logs.
+
+```bash
+for durable in \
+  identity-service__apply-organization-deletion-scheduled identity-service__apply-organization-deletion-cancelled identity-service__apply-organization-deleted \
+  notification-service__apply-organization-deletion-scheduled notification-service__apply-organization-deletion-cancelled notification-service__apply-organization-deleted \
+  task-service__organization-deletion-scheduled task-service__organization-deletion-cancelled task-service__organization-deleted \
+  automation-service__organization-deletion-scheduled automation-service__organization-deletion-cancelled automation-service__organization-deleted \
+  integration-service__organization-deletion-scheduled integration-service__organization-deletion-cancelled integration-service__organization-deleted \
+  storage-service__record-organization-deletion-scheduled storage-service__record-organization-deletion-cancelled storage-service__erase-deleted-organization \
+  document-service__organization-deletion-scheduled document-service__organization-deletion-cancelled document-service__organization-deleted \
+  search-service__record-organization-deletion-scheduled-v1 search-service__record-organization-deletion-cancelled-v1 search-service__record-organization-deleted-v1 \
+  realtime-gateway__record-organization-deletion-scheduled realtime-gateway__record-organization-deletion-cancelled realtime-gateway__record-organization-deleted \
+  billing-service__record-organization-deleted; do
+  docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS "$1" --json | jq -r \
+    "[.name, .num_pending, .num_ack_pending, .num_redelivered, .ack_floor.last_active] | @tsv"' \
+    - "$durable"
+  docker compose exec -T nats-streams nats stream subjects EVENTS_DLQ "dlq.$durable.>"
+done
+```
+
+What a stalled durable or a dead letter costs depends on the event:
+
+- **Final deletion.** The service recovers it from organization-service's export within 10 minutes
+  (15 for notification-service, which then still sends the owner's last e-mail), so a dead letter
+  is not a lost erasure. Check in the service's logs that its recovery reads the export: an export
+  refused with `503 organization.unavailable` means organization-service lacks
+  `SEARCH_PROJECTION_CURSOR_SECRET`, and a refused internal token that it does not trust the
+  service's key.
+- **Scheduling or cancellation.** No export carries them: a dead letter leaves the state effect of
+  that service undone (intake forms, automation runs or inbound webhooks not stopped or not started
+  again, the owner's e-mail not sent) until it is replayed. Fix the cause, then replay it as for an
+  audit dead letter above. Every consumer drops an event id it already handled and applies a
+  transition only above the `deletionSequence` it holds, so the replay changes nothing for the
+  services that had applied it.
 
 ## Realtime authorization advisories
 

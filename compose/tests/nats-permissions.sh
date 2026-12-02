@@ -154,6 +154,34 @@ realtime-gateway EVENTS realtime-gateway__relay-git-link-updated evt.git.link-up
 realtime-gateway EVENTS realtime-gateway__relay-notification-created evt.notification.created.v1 notification organization
 realtime-gateway EVENTS realtime-gateway__relay-reminder-due evt.reminder.due.v1 notification task
 realtime-gateway EVENTS realtime-gateway__relay-user-status-message-changed evt.user.status-message-changed.v1 identity organization
+identity EVENTS identity-service__apply-organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization notification
+identity EVENTS identity-service__apply-organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization task
+identity EVENTS identity-service__apply-organization-deleted evt.organization.deleted.v1 organization billing
+task EVENTS task-service__organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization identity
+task EVENTS task-service__organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization automation
+task EVENTS task-service__organization-deleted evt.organization.deleted.v1 organization document
+notification EVENTS notification-service__apply-organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization identity
+notification EVENTS notification-service__apply-organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization realtime-gateway
+notification EVENTS notification-service__apply-organization-deleted evt.organization.deleted.v1 organization storage
+integration EVENTS integration-service__organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization task
+integration EVENTS integration-service__organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization automation
+integration EVENTS integration-service__organization-deleted evt.organization.deleted.v1 organization search
+billing EVENTS billing-service__record-organization-deleted evt.organization.deleted.v1 organization notification
+storage EVENTS storage-service__record-organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization document
+storage EVENTS storage-service__record-organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization billing
+storage EVENTS storage-service__erase-deleted-organization evt.organization.deleted.v1 organization task
+document EVENTS document-service__organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization storage
+document EVENTS document-service__organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization search
+document EVENTS document-service__organization-deleted evt.organization.deleted.v1 organization task
+automation EVENTS automation-service__organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization integration
+automation EVENTS automation-service__organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization task
+automation EVENTS automation-service__organization-deleted evt.organization.deleted.v1 organization notification
+search EVENTS search-service__record-organization-deletion-scheduled-v1 evt.organization.deletion-scheduled.v1 organization realtime-gateway
+search EVENTS search-service__record-organization-deletion-cancelled-v1 evt.organization.deletion-cancelled.v1 organization identity
+search EVENTS search-service__record-organization-deleted-v1 evt.organization.deleted.v1 organization document
+realtime-gateway EVENTS realtime-gateway__record-organization-deletion-scheduled evt.organization.deletion-scheduled.v1 organization search
+realtime-gateway EVENTS realtime-gateway__record-organization-deletion-cancelled evt.organization.deletion-cancelled.v1 organization identity
+realtime-gateway EVENTS realtime-gateway__record-organization-deleted evt.organization.deleted.v1 organization integration
 '
 # What `nats consumer next` prints of a delivery: the attempt, the consumer and stream sequences.
 readonly DELIVERY='tries: ([0-9]+) / cons seq: ([0-9]+) / str seq: ([0-9]+)'
@@ -171,11 +199,13 @@ relay-member-removed relay-member-role-changed relay-space-updated relay-space-a
 relay-space-access-republished relay-space-deleted relay-list-access-changed relay-list-deleted
 relay-task-trashed relay-task-purged relay-task-updated'
 # The independent consumer inventory above names every monitored Search and Billing durable. The
-# monthly counters of billing (`count-*`) are left out of its latch: they cannot be rebuilt.
+# monthly counters of billing (`count-*`) are left out of its latch: they cannot be rebuilt. So is
+# the final deletion of an organization, which billing recovers from organization-service's export.
 SEARCH_DURABLES=$(awk '$1 == "search" && $3 ~ /^search-service__index-/ { print $3 }' \
   <<<"$CONSUMERS")
 BILLING_DURABLES=$(awk '$1 == "billing" &&
-  $3 ~ /^billing-service__(register-organization|record-)/ { print $3 }' <<<"$CONSUMERS")
+  $3 ~ /^billing-service__(register-organization|record-)/ &&
+  $3 != "billing-service__record-organization-deleted" { print $3 }' <<<"$CONSUMERS")
 REALTIME_DURABLES=$(for handler in $REALTIME_INVALIDATIONS; do
   echo "realtime-gateway__$handler"
 done)

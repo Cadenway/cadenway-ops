@@ -113,14 +113,14 @@ const called = {
   'realtime-gateway': ['identity-service', 'organization-service', 'task-service'],
   'identity-service': ['organization-service'],
   'organization-service': ['identity-service'],
-  'automation-service': ['task-service', 'notification-service', 'billing-service'],
-  'integration-service': ['task-service'],
+  'automation-service': ['task-service', 'notification-service', 'billing-service', 'organization-service'],
+  'integration-service': ['task-service', 'organization-service'],
   'task-service': ['organization-service'],
-  'document-service': ['task-service'],
+  'document-service': ['task-service', 'organization-service'],
   'search-service': ['task-service', 'organization-service', 'document-service', 'storage-service'],
   'notification-service': ['identity-service', 'organization-service', 'task-service'],
   'billing-service': ['organization-service', 'storage-service', 'identity-service'],
-  'storage-service': ['billing-service'],
+  'storage-service': ['billing-service', 'organization-service'],
 };
 const port = (name) => /^\d+$/.test(services[name].environment.PORT);
 const fail = (message) => {
@@ -210,6 +210,24 @@ for (const [name, variable] of [
   ['api-gateway', 'API_CALLS_QUOTA_ENFORCED'],
   ['automation-service', 'AUTOMATION_RUNS_QUOTA_ENFORCED'],
 ]) {
+  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+}
+// Organization deletion (docs/service-environment.md#organization-deletion): every switch declared
+// and off, so a workstation turns the consumers on before the scheduling.
+const deletionSwitches = [
+  ['identity-service', 'IDENTITY_ORGANIZATION_DELETION_ENABLED'],
+  ['notification-service', 'NOTIFICATION_ORGANIZATION_DELETION_ENABLED'],
+  ['task-service', 'TASK_ORGANIZATION_DELETION_ENABLED'],
+  ['automation-service', 'AUTOMATION_ORGANIZATION_DELETION_ENABLED'],
+  ['integration-service', 'INTEGRATION_ORGANIZATION_DELETION_ENABLED'],
+  ['storage-service', 'STORAGE_ORGANIZATION_DELETION_ENABLED'],
+  ['document-service', 'DOCUMENT_ORGANIZATION_DELETION_ENABLED'],
+  ['search-service', 'SEARCH_ORGANIZATION_DELETION_ENABLED'],
+  ['realtime-gateway', 'REALTIME_ORGANIZATION_DELETION_ENABLED'],
+  ['billing-service', 'BILLING_ORGANIZATION_DELETION_ENABLED'],
+  ['organization-service', 'ORGANIZATION_DELETION_ENABLED'],
+];
+for (const [name, variable] of deletionSwitches) {
   if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
 }
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
