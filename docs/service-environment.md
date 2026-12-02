@@ -761,14 +761,85 @@ the secret exists. Only GitHub is configured for now. Register the callback
 `<gateway origin>/v1/auth/sign-in/federated/providers/github/callback` with the GitHub OAuth app of
 each environment.
 
-Keep it empty in staging and production until account linking is deployed: a provider sign-in only
-reaches an account already linked in `federated_account_links`, and identity-service has no linking
-path yet (gap B8, Cadenway/cadenway-api-contracts#166). The prerequisite to set it is a staging
-sign-in with an account linked through that path.
+Keep it empty in staging and production until [account linking](#linked-sign-in-providers) is
+deployed there: a provider sign-in only reaches an account already linked in
+`federated_account_links`, and only the linking path of step B8 creates a link. The prerequisite to
+set it is a staging sign-in with an account linked through that path.
 
 Rotate a state key in two rollouts: add the new key to `stateKeys` on every replica while
 `activeKeyVersion` still names the old one, then make the new key active in a second rollout. Keep
 both keys through the longest sign-in flow lifetime and any rollback window.
+
+### Linked sign-in providers
+
+Step B8 lets a signed-in person link a sign-in provider to the account, list the links and remove
+one, from the security section of the account in the web application
+(Cadenway/cadenway-webapp#146). The API gateway serves the routes and starts the link flow
+(Cadenway/cadenway-api-gateway#76); the provider returns through the sign-in callback, and the
+gateway then sends the browser to the link continuation of the web application. identity-service
+records the link in `federated_account_links` and publishes `user.sign-in-provider-linked.v1` or
+`user.sign-in-provider-unlinked.v1` (Cadenway/cadenway-identity-service#53, follow-up #54), which
+notification-service turns into a security e-mail (Cadenway/cadenway-notification-service#52,
+[messaging](messaging.md#consumers)). identity already publishes `evt.user.>`; only the two
+consumers are granted here.
+
+| Variable                                       | Read by                                                    | Definition default | Locally                                                                     | Starts                                                                                                                                                          |
+| ---------------------------------------------- | ---------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FEDERATED_CONTINUATION_URL`                   | API gateway                                                | empty              | `http://app.cadenway.localhost/auth/federated/continue`                     | Where the browser lands after a provider sign-in; empty, the gateway starts and completes no federated flow                                                     |
+| `FEDERATED_LINK_CONTINUATION_URL`              | API gateway                                                | empty              | `http://app.cadenway.localhost/account/security/sign-in-providers/continue` | Where the browser lands after linking a provider; empty, the link start answers `503 upstream.unavailable` before any flow exists                               |
+| `NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED` | notification-service, as `SIGN_IN_PROVIDER_EMAILS_ENABLED` | `false`            | `true`                                                                      | `notification-service__request-sign-in-provider-linked-email` and `notification-service__request-sign-in-provider-unlinked-email`, the security e-mail durables |
+
+The gateway validates both URLs at start-up: each must be exactly `<web application origin><path>`,
+on an origin of `ALLOWED_ORIGINS`, over HTTPS (HTTP only on a loopback or `.localhost` host),
+with no query or trailing slash. The link one is optional, but once set it requires
+`FEDERATED_CONTINUATION_URL` on the same origin, since a link flow returns through the sign-in
+callback; otherwise the gateway refuses to start. In staging and production they are
+`https://app.<domain>/auth/federated/continue` and
+`https://app.<domain>/account/security/sign-in-providers/continue`, the `app.` host of
+`ALLOWED_ORIGINS`. Neither is a secret, but both are specific to the environment, so they go in
+`secrets.sops.env` beside the switches. The gateway definition declares both with an empty default
+from the release of #76, so it can be released before they exist. Locally the origin carries no
+Traefik port, like `ALLOWED_ORIGINS`; a workstation whose `compose/.env` predates them leaves both
+empty, and linking answers 503.
+
+identity-service reads no new variable: the providers come from `SOCIAL_SIGN_IN_CONFIG`
+([social sign-in](#social-sign-in)). Its migrations `0016_sign_in_provider_links` and, from #54,
+`0017_sign_in_provider_client_id` only expand the schema and run in the one-off migration container
+like any other; `src/migrate.ts` builds the unique index of one active link per account and provider
+concurrently after `0016` commits.
+
+notification-service sends these e-mails through its own pg-boss queue,
+`email.send-sign-in-provider` (five attempts, as `email.send-security`), whose failed jobs move to
+`email.send-sign-in-provider.dead-letter`; its migrator provisions both. Every replica logs the
+count of a non-empty dead-letter queue as an error: watch that one with the other security
+e-mails.
+
+Each step needs the previous one in the environment, on every replica.
+
+1. **Broker.** This repository's grant, applied by the agent (the broker restarts with the new
+   `NATS_SERVER_CONF_SHA256`). The operator adds
+   `NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED=false` to `secrets.sops.env`.
+2. **Releases.** Deploy the identity-service release with #53 (and #54 once merged; its migrations
+   run first), the notification-service release with #52, and the API gateway release with #76,
+   the continuation URLs still empty.
+3. **E-mails.** Set `NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED=true`; check that the container is
+   healthy again and that both durables exist with nothing pending. Their consumers start with new
+   events, so this comes before anyone can link a provider.
+4. **Web application.** Deploy the web application release with #146, which serves both
+   continuation routes.
+5. **Continuations.** Set `FEDERATED_CONTINUATION_URL` and `FEDERATED_LINK_CONTINUATION_URL`
+   together, to the values above.
+6. **Providers.** Set `SOCIAL_SIGN_IN_CONFIG` ([social sign-in](#social-sign-in)), in staging first:
+   link a GitHub account from the security section, check the linked e-mail, sign out and sign in
+   with GitHub, then unlink and check the unlinked e-mail. Production follows once staging passes.
+
+Rollback: empty `FEDERATED_LINK_CONTINUATION_URL` first, so that no link flow starts (a flow
+started before goes to the sign-in continuation, which refuses it); the sign-in continuation and
+the e-mails stay. To turn the e-mails off, set the switch to `false` and wait until
+`email.send-sign-in-provider` has no job waiting (the query in the email module of
+notification-service) before deploying a notification-service release without it. The durables stay
+on the broker until an operator removes them, and the grants stay until no running release uses
+them.
 
 ### Onboarding import
 

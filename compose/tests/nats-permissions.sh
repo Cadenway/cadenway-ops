@@ -120,6 +120,8 @@ notification EVENTS notification-service__request-new-device-email evt.session.o
 notification EVENTS notification-service__request-deletion-scheduled-email evt.user.deletion-scheduled.v1 identity identity
 notification EVENTS notification-service__request-deletion-cancelled-email evt.user.deletion-cancelled.v1 identity billing
 notification EVENTS notification-service__request-two-step-email evt.user.two-step-verification-changed.v1 identity organization
+notification EVENTS notification-service__request-sign-in-provider-linked-email evt.user.sign-in-provider-linked.v1 identity organization
+notification EVENTS notification-service__request-sign-in-provider-unlinked-email evt.user.sign-in-provider-unlinked.v1 identity task
 notification EVENTS_RESTRICTED notification-service__request-code-email restricted.one-time-code.issued.v1 identity identity
 notification EVENTS_RESTRICTED notification-service__request-password-reset-email restricted.password-reset-link.issued.v1 identity organization
 notification EVENTS_RESTRICTED notification-service__email-sales-request restricted.sales-request.submitted.v1 billing billing

@@ -180,7 +180,7 @@ for (const name of Object.keys(services)) {
 }
 // These variables are required by the current service definitions and local features.
 const required = {
-  'api-gateway': ['FEDERATED_CONTINUATION_URL', 'API_USAGE_METERING_ENABLED', 'API_CALLS_QUOTA_ENFORCED', 'NATS_URL', 'NATS_USER', 'NATS_PASSWORD'],
+  'api-gateway': ['FEDERATED_CONTINUATION_URL', 'FEDERATED_LINK_CONTINUATION_URL', 'API_USAGE_METERING_ENABLED', 'API_CALLS_QUOTA_ENFORCED', 'NATS_URL', 'NATS_USER', 'NATS_PASSWORD'],
   'realtime-gateway': ['REALTIME_PAGED_RECIPIENTS_ENABLED'],
   'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED', 'AUDIT_LOG_BILLING_EVENTS_ENABLED', 'AUDIT_LOG_QUOTA_V2_ENABLED'],
@@ -188,7 +188,7 @@ const required = {
   'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET', 'TASK_IMPORTS_ENABLED'],
   'document-service': ['DOCUMENT_ACCESS_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS', 'STORAGE_IMPORTS_ENABLED', 'TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
-  'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL', 'QUOTA_ALERTS_V2_ENABLED'],
+  'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL', 'QUOTA_ALERTS_V2_ENABLED', 'SIGN_IN_PROVIDER_EMAILS_ENABLED'],
   'automation-service': ['AUTOMATION_TASK_TRIGGERS_ENABLED', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', 'AUTOMATION_CURSOR_SIGNING_KEY', 'AUTOMATION_RUNS_QUOTA_ENFORCED'],
   'integration-service': ['GIT_WEBHOOK_RECEIVERS', 'GIT_LINK_EVENTS_ENABLED', 'GIT_LINK_PURGE_ENABLED'],
   'search-service': ['SEARCH_PALETTE_CURSOR_SECRET'],
@@ -200,7 +200,7 @@ for (const [name, variables] of Object.entries(required)) {
     : ['PORT', 'REDIS_URL', 'ALLOWED_ORIGINS'];
   for (const variable of [...common, ...variables]) {
     if (!(variable in environment) || environment[variable] == null ||
-        (environment[variable] === '' && !['FEDERATED_CONTINUATION_URL', 'SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL'].includes(variable))) {
+        (environment[variable] === '' && !['FEDERATED_CONTINUATION_URL', 'FEDERATED_LINK_CONTINUATION_URL', 'SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL'].includes(variable))) {
       fail(`${name} missing ${variable}`);
     }
   }
@@ -274,6 +274,21 @@ if (corsOrigins(ported) !== 'http://app.cadenway.localhost,http://app.cadenway.l
 // Social sign-in (docs/service-environment.md#social-sign-in): declared, and empty, so every
 // provider stays off, unless a workstation sets its own.
 if (services['identity-service'].environment.SOCIAL_SIGN_IN_CONFIG !== '') fail('social sign-in');
+// Linked sign-in providers (docs/service-environment.md#linked-sign-in-providers): the gateway sends
+// the browser back to the exact routes of the web application, on an origin it allows, the link
+// one beside the sign-in one, as it requires at start-up; a second stack keeps the same origin,
+// since ALLOWED_ORIGINS carries no Traefik port. The broker grants the two e-mail durables, so
+// their switch is on.
+for (const stack of [services, portedStack]) {
+  const gatewayEnv = stack['api-gateway'].environment;
+  const origins = gatewayEnv.ALLOWED_ORIGINS.split(',');
+  if (gatewayEnv.FEDERATED_CONTINUATION_URL !== 'http://app.cadenway.localhost/auth/federated/continue' ||
+      gatewayEnv.FEDERATED_LINK_CONTINUATION_URL !== 'http://app.cadenway.localhost/account/security/sign-in-providers/continue' ||
+      !origins.includes(new URL(gatewayEnv.FEDERATED_LINK_CONTINUATION_URL).origin)) {
+    fail('federated continuations');
+  }
+}
+if (services['notification-service'].environment.SIGN_IN_PROVIDER_EMAILS_ENABLED !== 'true') fail('sign-in provider e-mails');
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
 // With metering on, the gateway publishes its usage event as its own NATS user, granted that event
 // only (docs/service-environment.md#monthly-usage-metering).
