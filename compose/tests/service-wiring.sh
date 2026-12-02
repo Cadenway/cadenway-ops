@@ -172,11 +172,11 @@ for (const name of Object.keys(services)) {
 }
 // These variables are required by the current service definitions and local features.
 const required = {
-  'api-gateway': ['FEDERATED_CONTINUATION_URL'],
+  'api-gateway': ['FEDERATED_CONTINUATION_URL', 'API_USAGE_METERING_ENABLED', 'NATS_URL', 'NATS_USER', 'NATS_PASSWORD'],
   'realtime-gateway': ['REALTIME_PAGED_RECIPIENTS_ENABLED'],
   'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED'],
-  'billing-service': ['BILLING_USAGE_ENABLED', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'BILLING_SEAT_DECREASE_ENABLED', 'BILLING_SALES_REQUESTS_ENABLED', 'BILLING_STRIPE_WEBHOOK_MODE', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED'],
+  'billing-service': ['BILLING_USAGE_ENABLED', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'BILLING_SEAT_DECREASE_ENABLED', 'BILLING_SALES_REQUESTS_ENABLED', 'BILLING_API_USAGE_METERING_ENABLED', 'BILLING_AUTOMATION_RUN_METERING_ENABLED', 'BILLING_STRIPE_WEBHOOK_MODE', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED'],
   'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   'document-service': ['DOCUMENT_ACCESS_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS'],
@@ -202,10 +202,18 @@ for (const [name, variables] of Object.entries(required)) {
 for (const [name, variable] of [
   ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED'], ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED'],
   ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED'], ['storage-service', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED'],
+  ['billing-service', 'BILLING_API_USAGE_METERING_ENABLED'], ['billing-service', 'BILLING_AUTOMATION_RUN_METERING_ENABLED'],
+  ['api-gateway', 'API_USAGE_METERING_ENABLED'],
 ]) {
   if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
 }
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
+// With metering on, the gateway publishes its usage event as its own NATS user, granted that event
+// only (docs/service-environment.md#monthly-usage-metering).
+const gatewayNats = services['api-gateway'].environment;
+if (gatewayNats.NATS_USER !== 'api-gateway' || gatewayNats.NATS_URL !== 'nats://nats:4222' ||
+    !gatewayNats.NATS_PASSWORD) fail('api-gateway NATS connection');
+if (!services['api-gateway'].depends_on?.['nats-streams']) fail('api-gateway does not wait for the streams');
 if (services['notification-service'].environment.SALES_CONTACT_EMAIL !== '') fail('sales mailbox');
 for (const [name, variable] of [
   ['organization-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['organization-service', 'BILLING_AUTHORITY_CURSOR_SECRET'],

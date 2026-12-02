@@ -36,6 +36,8 @@ billing EVENTS billing-service__record-member-role-changed evt.member.role-chang
 billing EVENTS billing-service__record-member-removed evt.member.removed.v1 organization identity
 billing EVENTS billing-service__record-file-uploaded evt.file.uploaded.v1 storage identity
 billing EVENTS billing-service__record-file-deleted evt.file.deleted.v1 storage identity
+billing EVENTS billing-service__count-api-usage evt.api-usage.recorded.v1 api-gateway automation
+billing EVENTS billing-service__count-automation-runs evt.automation.executed.v1 automation api-gateway
 task EVENTS task-service__verify-intake-attachment evt.intake.attachment-verified.v1 storage identity
 task EVENTS task-service__decide-notification-delivery-authorization evt.notification.delivery-authorization-requested.v1 notification identity
 storage EVENTS storage-service__record-task-purge evt.task.purged.v1 task identity
@@ -164,7 +166,8 @@ readonly REALTIME_INVALIDATIONS='relay-session-revoked relay-session-organizatio
 relay-member-removed relay-member-role-changed relay-space-updated relay-space-access-changed
 relay-space-access-republished relay-space-deleted relay-list-access-changed relay-list-deleted
 relay-task-trashed relay-task-purged relay-task-updated'
-# The independent consumer inventory above names every monitored Search and Billing durable.
+# The independent consumer inventory above names every monitored Search and Billing durable. The
+# monthly counters of billing (`count-*`) are left out of its latch: they cannot be rebuilt.
 SEARCH_DURABLES=$(awk '$1 == "search" && $3 ~ /^search-service__index-/ { print $3 }' \
   <<<"$CONSUMERS")
 BILLING_DURABLES=$(awk '$1 == "billing" &&
@@ -415,6 +418,17 @@ OUT=$(as api-gateway request evt.api-usage.recorded.v1 '{}')
 check 'the API gateway publishes its usage event' '[[ $OUT == *"\"stream\":\"EVENTS\""* ]]'
 OUT=$(as api-gateway request evt.task.created.v1 '{}')
 check 'and no other event' '[[ $OUT == *"$REFUSED for Publish"* ]]'
+OUT=$(as api-gateway request evt.api-usage.recorded.v2 '{}')
+check 'not even another usage event: the exact subject only' '[[ $OUT == *"$REFUSED for Publish"* ]]'
+# The gateway publishes without an outbox and retries a window with the same Nats-Msg-Id until
+# JetStream acknowledges it: the acknowledgement reaches its inbox, and a retry within the
+# duplicate window is stored once.
+OUT=$(as api-gateway request -H 'Nats-Msg-Id:usage-window-1' evt.api-usage.recorded.v1 '{}')
+OUT+=$(as api-gateway request -H 'Nats-Msg-Id:usage-window-1' evt.api-usage.recorded.v1 '{}')
+check 'the API gateway has the acknowledgement of a usage retry, stored once' \
+  '[[ $OUT != *"$REFUSED"* && $OUT =~ \"duplicate\":\ ?true ]]'
+OUT=$(as api-gateway pub rebuild.billing.api-usage '{}')
+check 'the API gateway re-emits nothing' '[[ $OUT == *"$REFUSED for Publish"* ]]'
 OUT=$(as search request evt.task.created.v1 '{}')
 check 'search publishes nothing' '[[ $OUT == *"$REFUSED for Publish"* ]]'
 OUT=$(as realtime-gateway request evt.task.created.v1 '{}')
@@ -433,6 +447,11 @@ create='$JS.API.CONSUMER.CREATE.EVENTS.api-gateway__spy.evt.task.created.v1'
 OUT=$(create_consumer api-gateway EVENTS api-gateway__spy evt.task.created.v1)
 check 'the API gateway cannot create a consumer' \
   '[[ $OUT == *"$REFUSED for Publish to \"$create\""* && $OUT != *CAD-482* ]]'
+OUT=$(as api-gateway sub 'evt.api-usage.>' --count 1)
+check 'nor subscribe to its own usage events' '[[ $OUT == *"$REFUSED for Subscription"* ]]'
+OUT=$(as api-gateway stream get EVENTS 1)
+check 'nor read a message of EVENTS by its sequence' \
+  '[[ $OUT == *"$REFUSED for Publish"* && $OUT != *CAD-482* ]]'
 
 echo '=== 6. the restricted events are published by identity and billing, read by notification only'
 code=notification-service__request-code-email
@@ -782,6 +801,7 @@ for row in \
   'notification EVENTS notification-service__request-member-email evt.member.joined.v1' \
   'notification EVENTS_RESTRICTED notification-service__audit-code restricted.one-time-code.issued.v1' \
   'notification EVENTS_RESTRICTED notification-service__email-sales-request-v2 restricted.sales-request.submitted.v1' \
+  'billing EVENTS billing-service__count-api-calls evt.api-usage.recorded.v1' \
   'search EVENTS search-service__index-task evt.task.created.v1' \
   'realtime-gateway EVENTS realtime-gateway__relay-task evt.task.created.v1'; do
   read -r user stream consumer filter <<<"$row"
