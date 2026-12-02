@@ -11,21 +11,21 @@ retries) belong to cadenway-service-kit. This page is what the broker enforces.
 `compose/nats/nats-server.conf` declares one user per backend. A connection without a user is
 refused.
 
-| User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))               |
-| ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
-| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                       |
-| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | seven on `EVENTS`                                |
-| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | eight on `EVENTS`                                |
-| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                                  |
-| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                      |
-| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                                 |
-| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | twenty on `EVENTS`, three on `EVENTS_RESTRICTED` |
-| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                                  |
-| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                                  |
-| `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                                   |
-| `api-gateway`      | API gateway               | `evt.api-usage.recorded.v1`                                                                                                                                              | nothing                                          |
-| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                         |
-| `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                       |
+| User               | Backend                   | Publishes                                                                                                                                                                | Consumes ([consumers](#consumers))           |
+| ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                   |
+| `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | eight on `EVENTS`                            |
+| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | eight on `EVENTS`                            |
+| `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                              |
+| `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                  |
+| `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                             |
+| `notification`     | notification-service      | `evt.notification.>`, `evt.reminder.>`, `dlq.>`                                                                                                                          | 21 on `EVENTS`, three on `EVENTS_RESTRICTED` |
+| `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                              |
+| `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                              |
+| `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                               |
+| `api-gateway`      | API gateway               | `evt.api-usage.recorded.v1`                                                                                                                                              | nothing                                      |
+| `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                     |
+| `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                   |
 
 A subject is `evt.<event-name>`. The entity normally decides who may publish; the shared
 `intake` prefix uses exact event subjects for its two owners, and so does the API gateway, which
@@ -162,6 +162,7 @@ their feature switch or source connections are configured; the grants are presen
 | Backend                | Durable                                                    | Filter                                                 | Publisher      |
 | ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------ | -------------- |
 | `organization-service` | `organization-service__project-seat-entitlement`           | `evt.subscription.changed.v1`                          | `billing`      |
+| `organization-service` | `organization-service__record-quota-threshold-v2`          | `evt.quota.threshold-reached.v2`                       | `billing`      |
 | `billing-service`      | `billing-service__register-organization`                   | `evt.organization.created.v1`                          | `organization` |
 | `billing-service`      | `billing-service__record-member-joined`                    | `evt.member.joined.v1`                                 | `organization` |
 | `billing-service`      | `billing-service__record-member-role-changed`              | `evt.member.role-changed.v1`                           | `organization` |
@@ -193,6 +194,7 @@ their feature switch or source connections are configured; the grants are presen
 | `notification-service` | `notification-service__inbox-task-access-requested`        | `evt.task.access-requested.v1`                         | `task`         |
 | `notification-service` | `notification-service__inbox-task-access-approved`         | `evt.task.access-request-decided.v1`                   | `task`         |
 | `notification-service` | `notification-service__notify-quota-threshold`             | `evt.quota.threshold-reached.v1`                       | `billing`      |
+| `notification-service` | `notification-service__notify-quota-threshold-v2`          | `evt.quota.threshold-reached.v2`                       | `billing`      |
 | `notification-service` | `notification-service__reminder-task-delivery-authorized`  | `evt.task.notification-delivery-authorized.v1`         | `task`         |
 | `automation-service`   | `automation-service__run-task-created-rules`               | `evt.task.created.v1`                                  | `task`         |
 | `automation-service`   | `automation-service__run-task-status-changed-rules`        | `evt.task.status-changed.v1`                           | `task`         |
@@ -350,6 +352,29 @@ twice:
 - The broker drops a repeated `Nats-Msg-Id` for two minutes only. A retry of the gateway after that
   window is stored again; billing-service counts each event id once, so the count stays exact.
 
+[Watch](#watching-the-consumers) both durables for lag and dead letters: nothing else reports a
+count that stopped or lost events.
+
+### Monthly threshold crossings
+
+With `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, billing-service publishes `evt.quota.threshold-reached.v2`
+under its `evt.quota.>` grant, beside v1: a seat or storage crossing as a twin of its v1 event (same
+quota version), and the 80 % crossings of the monthly `api-calls` and `automation-runs` allowances
+in v2 only. Two consumers read it, each started by its own switch
+([enable order](service-environment.md#quota-enforcement-and-alerts)):
+
+- `notification-service__notify-quota-threshold-v2` (`QUOTA_ALERTS_V2_ENABLED`) alerts the
+  administrators. It runs beside `notification-service__notify-quota-threshold`, never instead of
+  it: the v1 consumer keeps covering seats and storage, and the crossing key they share sends one
+  alert per twin. It starts with new events, so it is enabled before billing publishes v2.
+- `organization-service__record-quota-threshold-v2` (`AUDIT_LOG_QUOTA_V2_ENABLED`) records the
+  monthly crossings in the audit log; it acknowledges the seat and storage twins without an entry.
+  It starts from what `EVENTS` holds and ignores what precedes its release.
+
+Neither is part of a rebuild latch. The v1 audit consumers of organization-service
+(`organization-service__record-subscription-change`, `organization-service__record-quota-threshold`,
+behind `AUDIT_LOG_BILLING_EVENTS_ENABLED`) are not granted yet.
+
 ### Adding a consumer
 
 A new handler is a new consumer, and its grant is a deployment prerequisite, like a new environment
@@ -469,6 +494,63 @@ No backend consumes `EVENTS_DLQ`. An operator reads it from the `nats-streams` c
 ```bash
 docker compose exec nats-streams nats stream view EVENTS_DLQ
 ```
+
+## Watching the consumers
+
+No environment runs a metrics or alerting stack yet: the GitOps agent posts only the outcome of a
+rollout to `ALERT_WEBHOOK_URL`, and nothing reports the lag or the dead letters of a consumer. Until
+an observability stack does, an operator runs these checks on each host, in the `nats-streams`
+container as the `admin` user, at least daily, and every 30 minutes while
+`BILLING_SALES_REQUESTS_ENABLED` is on (see the one-hour window below). Each one only reads.
+
+| Durable                                           | Stream              | Lost when it stops                       | Warn when                 | Act now when              |
+| ------------------------------------------------- | ------------------- | ---------------------------------------- | ------------------------- | ------------------------- |
+| `notification-service__email-sales-request`       | `EVENTS_RESTRICTED` | after one hour: the sales e-mail         | pending, idle over 10 min | pending, idle over 30 min |
+| `billing-service__count-api-usage`                | `EVENTS`            | after seven days or 1 GiB: API calls     | pending, idle over 15 min | pending, idle over 24 h   |
+| `billing-service__count-automation-runs`          | `EVENTS`            | after seven days or 1 GiB: runs          | pending, idle over 15 min | pending, idle over 24 h   |
+| `notification-service__notify-quota-threshold-v2` | `EVENTS`            | after seven days or 1 GiB: alerts        | pending, idle over 1 h    | pending, idle over 24 h   |
+| `organization-service__record-quota-threshold-v2` | `EVENTS`            | after seven days or 1 GiB: audit entries | pending, idle over 1 h    | pending, idle over 24 h   |
+
+"Pending, idle" means `num_pending + num_ack_pending` above 0 while `ack_floor.last_active`, the
+last time the acknowledgement floor moved, is older than the limit. A consumer with nothing pending
+is healthy however long it has been idle. The idle limits leave time to act before the retention of
+the stream drops the oldest messages: one hour on `EVENTS_RESTRICTED`, seven days on `EVENTS`, or
+sooner if `EVENTS` reaches 1 GiB (`nats stream info EVENTS`, `Bytes`). A rising `num_redelivered`
+with a moving floor is a failing message, not a stall: read its service's logs. `last_active` is
+empty until the first acknowledgement; count the idle time from the consumer's `created` then. A
+consumer that does not exist yet (its switch is off) makes `nats` fail with
+`could not select Consumer`, which is expected.
+
+```bash
+for durable in billing-service__count-api-usage billing-service__count-automation-runs \
+  notification-service__notify-quota-threshold-v2 organization-service__record-quota-threshold-v2; do
+  docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS "$1" --json | jq -r \
+    "[.name, .num_pending, .num_ack_pending, .num_redelivered, .ack_floor.last_active] | @tsv"' \
+    - "$durable"
+done
+docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS_RESTRICTED \
+  notification-service__email-sales-request --json | jq -r \
+  "[.name, .num_pending, .num_ack_pending, .num_redelivered, .ack_floor.last_active] | @tsv"'
+```
+
+Any dead letter of these durables is a lost count, alert, audit entry or sales e-mail, never only a
+delay: act on the first one. List them by durable (a wildcard covers whole tokens only), with their
+message counts:
+
+```bash
+for durable in billing-service__count-api-usage billing-service__count-automation-runs \
+  notification-service__notify-quota-threshold-v2 organization-service__record-quota-threshold-v2 \
+  notification-service__email-sales-request; do
+  docker compose exec -T nats-streams nats stream subjects EVENTS_DLQ "dlq.$durable.>"
+done
+```
+
+Then read them with `nats stream view EVENTS_DLQ --subject 'dlq.<durable>.>'`. A counter's dead
+letter names the organization and the month whose count it left out: that month's count stays a
+lower bound ([monthly counters](#monthly-counters)). A sales request's dead letter is recovered
+from billing-service's records within 30 days ([billing rollout](service-environment.md#enable-order)).
+An alert or audit dead letter is replayed by the operator once its cause is fixed, as the owning
+service documents.
 
 ## Realtime authorization advisories
 
