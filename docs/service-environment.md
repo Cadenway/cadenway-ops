@@ -704,6 +704,45 @@ organization still configured, it logs the warning
 
 The `git-binding` command of integration-service refuses to register a deleted organization again.
 
+### Member last activity
+
+The activity column of the member list (`lastActiveAt` of `openapi/public/members.yaml`,
+`@cadenway/contracts` 0.58.0, Cadenway/cadenway-api-contracts#161) needs three releases: the API
+gateway marks the session introspection of the requests that count (`recordActivity`,
+Cadenway/cadenway-api-gateway#74), identity-service records at most one five-minute window per
+membership and publishes `user.activity-recorded.v1` from its outbox
+(Cadenway/cadenway-identity-service#51), and organization-service consumes it with the durable
+`organization-service__project-member-activity` (Cadenway/cadenway-organization-service#65,
+[messaging](messaging.md#consumers)). identity already publishes `evt.user.>`; only the consumer
+is granted here.
+
+| Variable in `secrets.sops.env`                | Read by                                                   | Definition default | Locally | Starts                                                                                    |
+| --------------------------------------------- | --------------------------------------------------------- | ------------------ | ------- | ----------------------------------------------------------------------------------------- |
+| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` | organization-service, as `MEMBER_ACTIVITY_EVENTS_ENABLED` | `false`            | `false` | `organization-service__project-member-activity`, the last activity consumer               |
+| `IDENTITY_MEMBER_ACTIVITY_ENABLED`            | identity-service                                          | `false`            | `false` | Recording the windows of marked introspections and publishing `user.activity-recorded.v1` |
+
+Mixed versions break nothing: a gateway without the marker records no activity, an identity-service
+without the release or with its switch off ignores the marker, and an organization-service without
+the release or with its switch off does not consume the event, so the column stays empty (`null`,
+never recorded) until a window reaches it. Nothing earlier is recovered (the contract's "Last
+activity").
+
+Each step needs the previous one in the environment, on every replica.
+
+1. **Broker and secrets.** This repository's grant, applied by the agent (the broker restarts with
+   the new `NATS_SERVER_CONF_SHA256`). The operator adds both switches, set to `false`, to
+   `secrets.sops.env`.
+2. **Releases, switches off.** Deploy identity-service, organization-service and the API gateway
+   releases above.
+3. **Consumer.** Set `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED=true`; check that the container
+   is healthy again and that the durable exists with nothing pending.
+4. **Recording.** Set `IDENTITY_MEMBER_ACTIVITY_ENABLED=true`. Identity then records the windows of
+   the requests the gateway marks, and the durable receives them within seconds.
+
+Rollback: set `IDENTITY_MEMBER_ACTIVITY_ENABLED` to `false` first, so that no window is recorded,
+then the organization switch once the durable has nothing pending. The durable stays on the
+broker until an operator removes it, and the grant stays until no running release uses it.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the

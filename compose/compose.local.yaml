@@ -245,6 +245,9 @@ services:
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       IDENTITY_ORGANIZATION_DELETION_ENABLED: ${IDENTITY_ORGANIZATION_DELETION_ENABLED:-false}
+      # Records the member activity of marked introspections (user.activity-recorded.v1); off
+      # unless compose/.env sets it (docs/service-environment.md#member-last-activity).
+      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-false}
       INTERNAL_TOKEN_AUDIENCE: identity-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
@@ -288,6 +291,9 @@ services:
       # storage crossings (v1), then the monthly threshold crossings (quota.threshold-reached.v2).
       AUDIT_LOG_BILLING_EVENTS_ENABLED: ${AUDIT_LOG_BILLING_EVENTS_ENABLED:-false}
       AUDIT_LOG_QUOTA_V2_ENABLED: ${AUDIT_LOG_QUOTA_V2_ENABLED:-false}
+      # The last activity of the members (user.activity-recorded.v1) stays off unless compose/.env
+      # sets it (docs/service-environment.md#member-last-activity).
+      MEMBER_ACTIVITY_EVENTS_ENABLED: ${ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED:-false}
       # Serves the scheduling of deletions; the last switch to turn on, after the deletion switch of
       # every consumer (docs/service-environment.md#organization-deletion).
       ORGANIZATION_DELETION_ENABLED: ${ORGANIZATION_DELETION_ENABLED:-false}
