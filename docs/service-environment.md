@@ -716,10 +716,10 @@ membership and publishes `user.activity-recorded.v1` from its outbox
 [messaging](messaging.md#consumers)). identity already publishes `evt.user.>`; only the consumer
 is granted here.
 
-| Variable in `secrets.sops.env`                | Read by                                                   | Definition default | Locally | Starts                                                                                    |
-| --------------------------------------------- | --------------------------------------------------------- | ------------------ | ------- | ----------------------------------------------------------------------------------------- |
-| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` | organization-service, as `MEMBER_ACTIVITY_EVENTS_ENABLED` | `false`            | `false` | `organization-service__project-member-activity`, the last activity consumer               |
-| `IDENTITY_MEMBER_ACTIVITY_ENABLED`            | identity-service                                          | `false`            | `false` | Recording the windows of marked introspections and publishing `user.activity-recorded.v1` |
+| Variable in `secrets.sops.env`                | Read by              | Definition default | Locally | Starts                                                                                    |
+| --------------------------------------------- | -------------------- | ------------------ | ------- | ----------------------------------------------------------------------------------------- |
+| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` | organization-service | `false`            | `false` | `organization-service__project-member-activity`, the last activity consumer               |
+| `IDENTITY_MEMBER_ACTIVITY_ENABLED`            | identity-service     | `false`            | `false` | Recording the windows of marked introspections and publishing `user.activity-recorded.v1` |
 
 Mixed versions break nothing: a gateway without the marker records no activity, an identity-service
 without the release or with its switch off ignores the marker, and an organization-service without
@@ -743,6 +743,25 @@ Rollback: set `IDENTITY_MEMBER_ACTIVITY_ENABLED` to `false` first, so that no wi
 then the organization switch once the durable has nothing pending. The durable stays on the
 broker until an operator removes it, and the grant stays until no running release uses it.
 
+### Social sign-in
+
+identity-service reads its OAuth sign-in providers from `SOCIAL_SIGN_IN_CONFIG`, one line of JSON:
+`gatewayOrigin`, the exact public origin of the API gateway (`https://api.<domain>`;
+`http://api.cadenway.localhost` on a workstation), `activeKeyVersion`, `stateKeys`, the keys that
+protect the state of a sign-in in progress, and `providers`, each with its `clientId` and
+`clientSecret`. The full shape is in the service's `.env.example`. Its definition declares
+`SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}` from the release of
+Cadenway/cadenway-identity-service#52; `compose.local.yaml` passes the same variable to the local
+stack, whichever staging definition it overrides.
+
+The value holds the OAuth client secret and the state keys, so it is a secret: staging and
+production keep it in `secrets.sops.env`, a workstation in `compose/.env` only. Empty or unset,
+every provider stays off and the service starts as before, so the definition can be released before
+the secret exists. Only GitHub is configured for now. Register the callback
+`<gateway origin>/v1/auth/sign-in/federated/providers/github/callback` with the GitHub OAuth app of
+each environment. During a rotation of the state keys, keep the previous key in `stateKeys` until
+every sign-in started with it has expired.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the
@@ -753,6 +772,7 @@ Besides those of the [database](database.md#variables) and of the
 | `API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | the issuer named by the variable                                                                                                                     |
 | `API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS`, `IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`, `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | the services that trust it                                                                                                                           |
 | `IDENTITY_PASSWORD_PEPPER`                                                                                                                                                                                                                                                                   | identity-service                                                                                                                                     |
+| `SOCIAL_SIGN_IN_CONFIG`                                                                                                                                                                                                                                                                      | identity-service: its OAuth client secrets and state keys ([social sign-in](#social-sign-in))                                                        |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM`                                                                                                                                                                                                                          | notification-service                                                                                                                                 |
 | `STORAGE_S3_ENDPOINT`, `STORAGE_S3_PUBLIC_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_BUCKET`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY`, `STORAGE_S3_FORCE_PATH_STYLE`                                                                                                     | storage-service                                                                                                                                      |
 | `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`                                                                                                                                                                                                   | billing-service, and the services that trust it ([billing rollout](#billing-rollout))                                                                |

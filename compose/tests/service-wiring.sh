@@ -230,6 +230,20 @@ const deletionSwitches = [
 for (const [name, variable] of deletionSwitches) {
   if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
 }
+// Member last activity (docs/service-environment.md#member-last-activity): both switches declared
+// under the names the services read, and off.
+for (const [name, variable] of [
+  ['organization-service', 'ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED'],
+  ['identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED'],
+]) {
+  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+}
+if ('MEMBER_ACTIVITY_EVENTS_ENABLED' in services['organization-service'].environment) {
+  fail('organization-service still has MEMBER_ACTIVITY_EVENTS_ENABLED');
+}
+// Social sign-in (docs/service-environment.md#social-sign-in): declared, and empty, so every
+// provider stays off, unless a workstation sets its own.
+if (services['identity-service'].environment.SOCIAL_SIGN_IN_CONFIG !== '') fail('social sign-in');
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
 // With metering on, the gateway publishes its usage event as its own NATS user, granted that event
 // only (docs/service-environment.md#monthly-usage-metering).
@@ -265,6 +279,6 @@ if (identity.WEBAUTHN_ORIGINS !== 'http://app.cadenway.localhost') fail('WebAuth
 console.log('wired');
 JS
 ) || true
-check 'trusted issuers, private keys, addresses, SMTP, S3, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
+check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
 
 exit "$FAILED"
