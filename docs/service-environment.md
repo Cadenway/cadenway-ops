@@ -837,12 +837,45 @@ Each step needs the previous one in the environment, on every replica.
    with GitHub, then unlink and check the unlinked e-mail. Production follows once staging passes.
 
 Rollback: empty `FEDERATED_LINK_CONTINUATION_URL` first, so that no link flow starts (a flow
-started before goes to the sign-in continuation, which refuses it); the sign-in continuation and
-the e-mails stay. To turn the e-mails off, set the switch to `false` and wait until
-`email.send-sign-in-provider` has no job waiting (the query in the email module of
-notification-service) before deploying a notification-service release without it. The durables stay
-on the broker until an operator removes them, and the grants stay until no running release uses
-them.
+started before goes to the sign-in continuation, which refuses it). Only linking is gated: removing
+a link stays available and still publishes `user.sign-in-provider-unlinked.v1`.
+
+To roll back notification-service without losing a notice:
+
+1. Check that both durables have nothing pending, in the `nats-streams` container as `admin`
+   ([watching the consumers](messaging.md#watching-the-consumers)): both counts read 0.
+
+   ```bash
+   for durable in notification-service__request-sign-in-provider-linked-email \
+     notification-service__request-sign-in-provider-unlinked-email; do
+     docker compose exec -T nats-streams sh -c 'nats consumer info EVENTS "$1" --json | jq -r \
+       "[.name, .num_pending, .num_ack_pending] | @tsv"' - "$durable"
+   done
+   ```
+
+2. Set `NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED=false`, then wait until this query, run as the
+   migrator role of notification-service, returns 0:
+
+   ```sql
+   select count(*) from pgboss.job
+    where name = 'email.send-sign-in-provider' and state in ('created', 'retry', 'active');
+   ```
+
+3. Deploy the older notification-service release.
+
+With the switch off, or on a release without it, notification-service registers neither consumer
+and deletes neither: `@cadenway/nest-messaging` never deletes a consumer, so both durables keep
+their position, and the events published meanwhile, removals included, wait on them. A release
+with the switch on consumes them when it runs again. `EVENTS` keeps them 7 days, or less once it
+reaches 1 GiB ([streams](messaging.md#streams)), but notification-service sends a security notice
+only within a day of its event and skips it after. Turn the switch back on, on a release that
+knows these events, within a day of the first event published after it went off.
+
+A rollback that lasts longer loses the notices of the events older than a day: no release before
+#52 can send them, whatever its switch. Accept and record the loss: before turning the switch back
+on, note `num_pending` of both durables, then read the skipped deliveries in
+`security_email_deliveries` of notification-service. The durables stay on the broker until an
+operator removes them, and the grants stay until no running release uses them.
 
 ### Onboarding import
 
