@@ -161,6 +161,10 @@ services:
       FEDERATED_CONTINUATION_URL: ${FEDERATED_CONTINUATION_URL:-}
       INTERNAL_TOKEN_ISSUER: api-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
+      # The B15 metering of personal API token calls stays off unless compose/.env sets it
+      # (docs/service-environment.md#monthly-usage-metering); off, the gateway opens no NATS
+      # connection.
+      API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-false}
       NATS_URL: ${NATS_URL}
       NATS_USER: api-gateway
       NATS_PASSWORD: ${API_GATEWAY_NATS_PASSWORD}
@@ -182,7 +186,11 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-api-gateway/src
-    depends_on: *redis
+    # With metering on, the gateway checks EVENTS at start-up, like any publisher.
+    depends_on:
+      <<: *redis
+      nats-streams:
+        condition: service_healthy
 
   realtime-gateway:
     profiles: [full]
@@ -289,6 +297,10 @@ services:
       BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-false}
       BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-false}
       BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-false}
+      # The B15 monthly counters stay off unless compose/.env sets them
+      # (docs/service-environment.md#monthly-usage-metering).
+      BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-false}
+      BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-false}
       BILLING_STRIPE_WEBHOOK_MODE: ${BILLING_STRIPE_WEBHOOK_MODE:-test}
       BILLING_STRIPE_WEBHOOK_SECRETS: ${BILLING_STRIPE_WEBHOOK_SECRETS:-}
       BILLING_STRIPE_SETTLEMENT_ENABLED: ${BILLING_STRIPE_SETTLEMENT_ENABLED:-false}

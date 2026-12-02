@@ -15,7 +15,7 @@ refused.
 | ------------------ | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------ |
 | `identity`         | identity-service          | `evt.user.>`, `evt.session.>`, `evt.api-token.>`, `restricted.>`                                                                                                         | four consumers on `EVENTS`                       |
 | `organization`     | organization-service      | `evt.organization.>`, `evt.member.>`, `evt.invitation.>`, `evt.domain.>`                                                                                                 | seven on `EVENTS`                                |
-| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | six on `EVENTS`                                  |
+| `billing`          | billing-service           | `evt.subscription.>`, `evt.quota.>`, `evt.invoice.>`, `restricted.sales-request.submitted.v1`                                                                            | eight on `EVENTS`                                |
 | `task`             | task-service              | `evt.space.>`, `evt.list.>`, `evt.task.>`, `evt.comment.>`, `evt.approval.>`, `evt.milestone.>`, `evt.intake.attachment-claimed.v1`, `evt.intake.attachment-released.v1` | six on `EVENTS`                                  |
 | `document`         | document-service          | `evt.doc.>`                                                                                                                                                              | nothing yet                                      |
 | `storage`          | storage-service           | `evt.file.>`, `evt.intake.attachment-verified.v1`                                                                                                                        | nine on `EVENTS`                                 |
@@ -23,12 +23,13 @@ refused.
 | `automation`       | automation-service        | `evt.automation.>`                                                                                                                                                       | two on `EVENTS`                                  |
 | `integration`      | integration-service       | `evt.git.>`                                                                                                                                                              | one on `EVENTS`                                  |
 | `search`           | search-service            | nothing                                                                                                                                                                  | 29 on `EVENTS`                                   |
-| `api-gateway`      | API gateway               | `evt.api-usage.>`                                                                                                                                                        | nothing                                          |
+| `api-gateway`      | API gateway               | `evt.api-usage.recorded.v1`                                                                                                                                              | nothing                                          |
 | `realtime-gateway` | realtime gateway          | nothing                                                                                                                                                                  | 32 consumers on `EVENTS`                         |
 | `admin`            | `nats-streams`, operators | everything                                                                                                                                                               | everything                                       |
 
 A subject is `evt.<event-name>`. The entity normally decides who may publish; the shared
-`intake` prefix uses exact event subjects for its two owners. The lists above are the events each service declares in its `AGENTS.md`, plus the
+`intake` prefix uses exact event subjects for its two owners, and so does the API gateway, which
+faces the Internet: a new usage event is granted with its contract. The lists above are the events each service declares in its `AGENTS.md`, plus the
 decisions of the integration plan: `api-usage.recorded` for the gateway, and `invitation.issued`
 for organization-service, which sends the invitation e-mail through notification-service. The
 plan also keeps invitation events off the restricted stream: accepting an invitation requires a
@@ -167,6 +168,8 @@ their feature switch or source connections are configured; the grants are presen
 | `billing-service`      | `billing-service__record-member-removed`                   | `evt.member.removed.v1`                                | `organization` |
 | `billing-service`      | `billing-service__record-file-uploaded`                    | `evt.file.uploaded.v1`                                 | `storage`      |
 | `billing-service`      | `billing-service__record-file-deleted`                     | `evt.file.deleted.v1`                                  | `storage`      |
+| `billing-service`      | `billing-service__count-api-usage`                         | `evt.api-usage.recorded.v1`                            | `api-gateway`  |
+| `billing-service`      | `billing-service__count-automation-runs`                   | `evt.automation.executed.v1`                           | `automation`   |
 | `task-service`         | `task-service__verify-intake-attachment`                   | `evt.intake.attachment-verified.v1`                    | `storage`      |
 | `task-service`         | `task-service__decide-notification-delivery-authorization` | `evt.notification.delivery-authorization-requested.v1` | `notification` |
 | `storage-service`      | `storage-service__record-task-purge`                       | `evt.task.purged.v1`                                   | `task`         |
@@ -224,7 +227,12 @@ their feature switch or source connections are configured; the grants are presen
 | `search-service`       | `search-service__index-file-uploaded-v1`                   | `evt.file.uploaded.v1`                                 | `storage`      |
 | `search-service`       | `search-service__index-file-deleted-v1`                    | `evt.file.deleted.v1`                                  | `storage`      |
 
-Document and the API gateway declare no JetStream consumers. PostgreSQL-backed `nest-jobs`
+Document and the API gateway declare no JetStream consumers. With `API_USAGE_METERING_ENABLED`, the
+API gateway publishes `evt.api-usage.recorded.v1` to `EVENTS` directly, without an outbox: it sets
+`Nats-Msg-Id` to the
+event id, receives the acknowledgement of JetStream on `_INBOX.api-gateway`, and retries a window
+with the same id until it is acknowledged (contract `asyncapi/api-gateway.yaml`). Its user needs
+nothing else: no consumer, no read by sequence, no rebuild subject. PostgreSQL-backed `nest-jobs`
 queues do not require JetStream consumer grants. Task publishes `evt.intake.attachment-claimed.v1`
 and `evt.intake.attachment-released.v1`; Storage publishes `evt.intake.attachment-verified.v1`.
 These exact subjects keep the shared `intake` prefix from granting either service the other's events.
@@ -316,6 +324,31 @@ environment either way, and a consumer it does not start uses none of it. Its th
 invalidation consumers also feed the [realtime latch](#realtime-authorization-advisories); the
 ownership transfer consumer joins them in a
 [later step](#adding-the-ownership-transfer-invalidation).
+
+### Monthly counters
+
+`billing-service__count-api-usage` and `billing-service__count-automation-runs` sum, per
+organization and UTC calendar month, the public API calls of the gateway and the automation runs
+(the monthly allowances of `getBillingUsage`, step B15). Their grants come ahead of the
+billing-service release that adds the two handlers, each started by its own switch
+(`BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`;
+[enable order](service-environment.md#monthly-usage-metering)). They are **not** part of
+`BILLING_REBUILD_ADVISORIES`, and `compose/nats/ensure-streams.sh` does not list them. The latch
+exists to make Billing rebuild a projection from the pages of its owners; a month of calls or runs
+has no such page to rebuild from, so a held advisory on a counter would only take the measured
+usage offline without restoring anything. Adding them would also be the
+[cutover](#changing-the-invalidation-consumers) of the Billing durable list.
+
+Each counter is a lower bound, as the contract states for API calls, and never counts an event
+twice:
+
+- A message given up after its last delivery, or terminated, is lost to the count. Its copy stays
+  30 days in `EVENTS_DLQ` (`nats stream view EVENTS_DLQ --subject 'dlq.billing-service__count-api-usage.>'`),
+  where an operator can find the organization and month it concerned.
+- `EVENTS` keeps seven days and 1 GiB: a billing-service outage longer than that loses the oldest
+  records published during it.
+- The broker drops a repeated `Nats-Msg-Id` for two minutes only. A retry of the gateway after that
+  window is stored again; billing-service counts each event id once, so the count stays exact.
 
 ### Adding a consumer
 
