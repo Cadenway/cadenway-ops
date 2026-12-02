@@ -115,7 +115,9 @@ const called = {
   'organization-service': ['identity-service'],
   'automation-service': ['task-service', 'notification-service', 'billing-service', 'organization-service'],
   'integration-service': ['task-service', 'organization-service'],
-  'task-service': ['organization-service'],
+  // Storage trusts the task-service issuer through TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS, for the
+  // files of the imports (docs/service-environment.md#onboarding-import).
+  'task-service': ['organization-service', 'storage-service'],
   'document-service': ['task-service', 'organization-service'],
   'search-service': ['task-service', 'organization-service', 'document-service', 'storage-service'],
   'notification-service': ['identity-service', 'organization-service', 'task-service'],
@@ -177,9 +179,9 @@ const required = {
   'identity-service': ['AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS', 'BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'organization-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_AUTHORITY_CURSOR_SECRET', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED', 'AUDIT_LOG_BILLING_EVENTS_ENABLED', 'AUDIT_LOG_QUOTA_V2_ENABLED'],
   'billing-service': ['BILLING_USAGE_ENABLED', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'BILLING_SEAT_DECREASE_ENABLED', 'BILLING_SALES_REQUESTS_ENABLED', 'BILLING_API_USAGE_METERING_ENABLED', 'BILLING_AUTOMATION_RUN_METERING_ENABLED', 'BILLING_QUOTA_THRESHOLD_V2_ENABLED', 'AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS','BILLING_STRIPE_WEBHOOK_MODE', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED'],
-  'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
+  'task-service': ['TASK_SERVICE_OUTBOX_MODE', 'TASK_MEMBERSHIP_AUTHORITY_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET', 'TASK_IMPORTS_ENABLED'],
   'document-service': ['DOCUMENT_ACCESS_MODE', 'SEARCH_PROJECTION_CURSOR_SECRET'],
-  'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS'],
+  'storage-service': ['SEARCH_PROJECTION_CURSOR_SECRET', 'BILLING_PROJECTION_CURSOR_SECRET', 'STORAGE_BYTE_QUOTA_ENABLED', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'STORAGE_UPLOAD_TRANSFER_MODE', 'STORAGE_UPLOAD_RECEIPT_KEYS', 'STORAGE_IMPORTS_ENABLED', 'TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS'],
   'notification-service': ['SITE_CONTACT_SUPPORT_ADDRESS', 'SALES_CONTACT_EMAIL', 'QUOTA_ALERTS_V2_ENABLED'],
   'automation-service': ['AUTOMATION_TASK_TRIGGERS_ENABLED', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', 'AUTOMATION_CURSOR_SIGNING_KEY', 'AUTOMATION_RUNS_QUOTA_ENFORCED'],
   'integration-service': ['GIT_WEBHOOK_RECEIVERS', 'GIT_LINK_EVENTS_ENABLED', 'GIT_LINK_PURGE_ENABLED'],
@@ -241,6 +243,22 @@ for (const [name, variable] of [
 if ('MEMBER_ACTIVITY_EVENTS_ENABLED' in services['organization-service'].environment) {
   fail('organization-service still has MEMBER_ACTIVITY_EVENTS_ENABLED');
 }
+// Onboarding import (docs/service-environment.md#onboarding-import): both switches declared under
+// the names the services read, and off.
+for (const [name, variable] of [
+  ['storage-service', 'STORAGE_IMPORTS_ENABLED'],
+  ['task-service', 'TASK_IMPORTS_ENABLED'],
+]) {
+  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+}
+// The browser posts signed forms to Garage from the web application, another origin: Traefik
+// answers its CORS for that origin only.
+const garage = services.garage.labels;
+if (garage['traefik.http.routers.garage.middlewares'] !== 'garage-cors' ||
+    garage['traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist'] !== 'http://app.cadenway.localhost' ||
+    !garage['traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods'].split(',').includes('POST')) {
+  fail('Garage CORS');
+}
 // Social sign-in (docs/service-environment.md#social-sign-in): declared, and empty, so every
 // provider stays off, unless a workstation sets its own.
 if (services['identity-service'].environment.SOCIAL_SIGN_IN_CONFIG !== '') fail('social sign-in');
@@ -279,6 +297,6 @@ if (identity.WEBAUTHN_ORIGINS !== 'http://app.cadenway.localhost') fail('WebAuth
 console.log('wired');
 JS
 ) || true
-check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
+check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Garage CORS, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
 
 exit "$FAILED"

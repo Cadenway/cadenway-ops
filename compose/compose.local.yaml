@@ -124,6 +124,18 @@ services:
       traefik.enable: 'true'
       traefik.http.routers.garage.rule: Host(`s3.${DOMAIN}`)
       traefik.http.services.garage.loadbalancer.server.port: '3900'
+      # The web application posts the signed forms of attachments and import files to this host,
+      # another origin: without CORS the browser hides the answer of Garage, a refused form
+      # included. Garage has no command for the CORS of a bucket, so Traefik plays the bucket rule
+      # an environment's object storage holds: the web application only, the methods of signed
+      # forms and downloads, ETag readable. It answers the preflight itself.
+      traefik.http.routers.garage.middlewares: garage-cors
+      traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
+      traefik.http.middlewares.garage-cors.headers.accesscontrolallowmethods: GET,HEAD,POST
+      traefik.http.middlewares.garage-cors.headers.accesscontrolallowheaders: '*'
+      traefik.http.middlewares.garage-cors.headers.accesscontrolexposeheaders: ETag
+      traefik.http.middlewares.garage-cors.headers.accesscontrolmaxage: '600'
+      traefik.http.middlewares.garage-cors.headers.addvaryheader: 'true'
     healthcheck:
       # The image has no shell and no HTTP client: the binary asks its own node over RPC.
       test: ['CMD', '/garage', 'status']
@@ -389,6 +401,11 @@ services:
       SEARCH_PROJECTION_CURSOR_SECRET: ${TASK_SEARCH_PROJECTION_CURSOR_SECRET}
       TRASH_WRITES_ENABLED: ${TASK_SERVICE_TRASH_WRITES_ENABLED:-true}
       TASK_ORGANIZATION_DELETION_ENABLED: ${TASK_ORGANIZATION_DELETION_ENABLED:-false}
+      # The onboarding import stays off unless compose/.env sets it, after STORAGE_IMPORTS_ENABLED
+      # (docs/service-environment.md#onboarding-import). Its jobs read and delete the uploaded file
+      # at storage-service, signed with the key above: the `full` profile, which starts storage.
+      TASK_IMPORTS_ENABLED: ${TASK_IMPORTS_ENABLED:-false}
+      STORAGE_SERVICE_URL: ${STORAGE_SERVICE_URL}
       NATS_USER: task
       NATS_PASSWORD: ${TASK_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: task-service
@@ -452,6 +469,14 @@ services:
       # against: no extra grant locally.
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       STORAGE_ORGANIZATION_DELETION_ENABLED: ${STORAGE_ORGANIZATION_DELETION_ENABLED:-false}
+      # Serves the import sources (signed transfer for the gateway, read and deletion for
+      # task-service); off unless compose/.env sets it, before TASK_IMPORTS_ENABLED
+      # (docs/service-environment.md#onboarding-import). On, its start-up requires the trust of the
+      # task-service issuer, given through the separate public-key variable as in the service's
+      # definition. The default key of the Garage bucket already reads, writes, lists and deletes
+      # under import-sources/, and Garage keeps no versions: no extra grant locally.
+      STORAGE_IMPORTS_ENABLED: ${STORAGE_IMPORTS_ENABLED:-false}
+      TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       STORAGE_UPLOAD_TRANSFER_MODE: presigned-post
       STORAGE_UPLOAD_RECEIPT_KEYS: ${STORAGE_UPLOAD_RECEIPT_KEYS}
       NATS_USER: storage
