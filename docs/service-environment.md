@@ -41,6 +41,12 @@ checked by the called service against the keys of the issuers it trusts.
 | `billing-service`      | organization-service, storage-service, identity-service | `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS` ([billing rollout](#billing-rollout)) |
 | `storage-service`      | billing-service                                         | `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, `…_PUBLIC_JWKS` ([billing rollout](#billing-rollout)) |
 
+With its deletion switch on, each of the ten services of the
+[organization deletion](#organization-deletion) also calls organization-service, signed with its
+own key: the issuers above, and `task-service`, `document-service`, `search-service` and
+`notification-service`, whose pairs `TASK_SERVICE_`, `DOCUMENT_SERVICE_`, `SEARCH_SERVICE_` and
+`NOTIFICATION_SERVICE_INTERNAL_TOKEN_*` the generator also writes.
+
 - `<NAME>_INTERNAL_TOKEN_PRIVATE_JWK` is one line of JSON, a secret, read by that issuer only, as
   `INTERNAL_TOKEN_PRIVATE_JWK` for gateways, automation, integration, document, search, notification and billing; identity, storage,
   organization and task read their own `<NAME>_INTERNAL_TOKEN_PRIVATE_JWK` variable.
@@ -515,6 +521,189 @@ Rollback.
 Watch the two v2 consumers with the [consumer checks](messaging.md#watching-the-consumers), as the
 counters.
 
+### Organization deletion
+
+Gap B12 lets an owner delete an organization: organization-service schedules the deletion, keeps it
+cancellable for 30 days, then deletes the organization for good
+(Cadenway/cadenway-api-contracts#155, `@cadenway/contracts` 0.56.0). Ten services keep data of
+organizations and follow the three deletion events
+([organization deletion](messaging.md#organization-deletion)); each also recovers the deletions it
+missed from organization-service's `GET /internal/v1/deleted-organizations`
+(`listDeletedOrganizationsInternal`), signed with its own internal token key. The contract enables
+the scheduling only once every one of them runs ("Rollout of the deletion",
+`asyncapi/organization-service.yaml`): **every consumer switch first, `ORGANIZATION_DELETION_ENABLED`
+last.** Until then the four public routes answer `404`, which the API gateway
+(Cadenway/cadenway-api-gateway#72) turns into `503 upstream.unavailable` and the web application
+(Cadenway/cadenway-webapp#141) shows as not available yet. The gateway has no switch of its own.
+
+Every switch is declared by its service with a default that keeps it off; each environment's
+`secrets.sops.env` (edited with `sops`) sets it to `false` before the release that reads it, and to
+`true` only at its step of the [enable order](#organization-deletion-enable-order).
+
+| Variable in `secrets.sops.env`               | Read by              | Release                                   | Also needs, before its switch                                                                                                                                      |
+| -------------------------------------------- | -------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `IDENTITY_ORGANIZATION_DELETION_ENABLED`     | identity-service     | Cadenway/cadenway-identity-service#50     | `ORGANIZATION_SERVICE_URL` (Ansible) and `IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, which its definition already requires                                      |
+| `NOTIFICATION_ORGANIZATION_DELETION_ENABLED` | notification-service | Cadenway/cadenway-notification-service#50 | `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`, `NOTIFICATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`                                    |
+| `TASK_ORGANIZATION_DELETION_ENABLED`         | task-service         | Cadenway/cadenway-task-service#70         | `ORGANIZATION_SERVICE_URL` (Ansible), `TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`                                                                                    |
+| `AUTOMATION_ORGANIZATION_DELETION_ENABLED`   | automation-service   | Cadenway/cadenway-automation-service#38   | `AUTOMATION_ORGANIZATION_SERVICE_URL`; its key pair already exists                                                                                                 |
+| `INTEGRATION_ORGANIZATION_DELETION_ENABLED`  | integration-service  | Cadenway/cadenway-integration-service#37  | `ORGANIZATION_SERVICE_URL` (Ansible); its key pair already exists                                                                                                  |
+| `STORAGE_ORGANIZATION_DELETION_ENABLED`      | storage-service      | Cadenway/cadenway-storage-service#43      | `STORAGE_ORGANIZATION_SERVICE_URL`, `STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, and the [object storage permissions](#object-storage-permissions-of-the-erasure) |
+| `DOCUMENT_ORGANIZATION_DELETION_ENABLED`     | document-service     | Cadenway/cadenway-document-service#36     | `DOCUMENT_ORGANIZATION_SERVICE_URL`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`                                                                                 |
+| `SEARCH_ORGANIZATION_DELETION_ENABLED`       | search-service       | Cadenway/cadenway-search-service#36       | `SEARCH_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`, which also turns on its `ORGANIZATION_SERVICE_URL`; Meilisearch and its authority settings                            |
+| `REALTIME_ORGANIZATION_DELETION_ENABLED`     | realtime-gateway     | Cadenway/cadenway-realtime-gateway#38     | `ORGANIZATION_SERVICE_URL` (Ansible); its key pair already exists                                                                                                  |
+| `BILLING_ORGANIZATION_DELETION_ENABLED`      | billing-service      | Cadenway/cadenway-billing-service#41      | `BILLING_ORGANIZATION_SERVICE_URL`, `BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK`                                                                                   |
+| `ORGANIZATION_DELETION_ENABLED`              | organization-service | Cadenway/cadenway-organization-service#63 | `ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET` (the service refuses to start with the switch on without it), and the ten public keys below                         |
+
+The service-specific addresses follow the [billing rollout](#billing-rollout): a service whose
+definition reads `ORGANIZATION_SERVICE_URL` from `<NAME>_ORGANIZATION_SERVICE_URL` gets
+`http://organization-service:3011` in `secrets.sops.env` at its step, like
+`BILLING_ORGANIZATION_SERVICE_URL`; notification-service reads `NOTIFICATION_IDENTITY_SERVICE_URL`
+the same way (`http://identity-service:3010`). The others read `ORGANIZATION_SERVICE_URL`, which
+Ansible already writes on each host.
+
+**Trust of the export.** organization-service serves `listDeletedOrganizationsInternal` whatever its
+switch, to the system actor of each erasing issuer, and signs its cursor with
+`SEARCH_PROJECTION_CURSOR_SECRET`, which its definition reads from
+`ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET`; without it every export read answers
+`503 organization.unavailable` and no consumer recovers anything. Its definition trusts the
+`api-gateway` issuer in `INTERNAL_TOKEN_TRUSTED_ISSUERS` and each other issuer through its own
+public-key variable: `IDENTITY_SERVICE_`, `REALTIME_GATEWAY_`, `TASK_SERVICE_`, `SEARCH_SERVICE_`,
+`NOTIFICATION_SERVICE_`, `BILLING_SERVICE_`, `STORAGE_SERVICE_`, `DOCUMENT_SERVICE_`,
+`AUTOMATION_SERVICE_` and `INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS`. Each must hold the public
+half of the private key the consumer signs with, or its export reads are refused. An environment
+that lacks a pair gets only its two lines from an `internal-token-keys --print` run
+([keys](#keys-of-staging-and-production)), and keeps every existing pair. The cursor secret is a
+canonical base64url 32-byte key (`openssl rand 32 | basenc --base64url | tr -d =`); it must stay the
+same on every organization-service replica, and replacing it makes the consumers' saved cursors
+fail once (`400`), after which they read the export from its first page again.
+
+`compose/compose.local.yaml` gives the local stack every switch, off, the organization-service
+address of document, storage, automation and integration, and organization-service's trust of
+their keys; `compose/.env.example` lists the switches. A workstation turns them on in the same
+order, in `compose/.env`.
+
+#### Object storage permissions of the erasure
+
+storage-service erases, at the final deletion, every object under `org/<organizationId>/` and
+`attachment-restore-pins/org/<organizationId>/`, the `intake/` keys and the logos
+(`profile-media/`) of the organization, by prefix, and reads the versioning state of the bucket
+before each erasure (Cadenway/cadenway-storage-service#43). Its object storage user therefore needs,
+on the attachments bucket (`STORAGE_S3_BUCKET`), before `STORAGE_ORGANIZATION_DELETION_ENABLED`:
+
+| Action                   | Why                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------- |
+| `s3:ListBucket`          | Lists each prefix to erase                                                      |
+| `s3:DeleteObject`        | Deletes the current objects                                                     |
+| `s3:GetBucketVersioning` | Read afresh at every erasure; an unreadable state fails the step, which retries |
+| `s3:ListBucketVersions`  | Lists every version and delete marker when versioning is, or was, enabled       |
+| `s3:DeleteObjectVersion` | Deletes them                                                                    |
+
+`s3:GetObjectVersion` is needed only with `S3_ERASE_TRANSIENT_VERSIONS`, which stays unset. This
+repository does not manage that user yet (`terraform/` does not exist): an operator grants the
+actions in the OVH Control Panel (Public Cloud, Object Storage, the user's S3 policy), scoped to the
+bucket and its objects, for example:
+
+```json
+{
+  "Statement": [
+    {
+      "Sid": "StorageOrganizationErasure",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketVersioning",
+        "s3:ListBucketVersions",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Resource": ["arn:aws:s3:::<bucket>", "arn:aws:s3:::<bucket>/*"]
+    }
+  ]
+}
+```
+
+Merge it with the actions the user already holds (the uploads and reads of the attachments), never
+replace them. Locally, storage-service uses the default key of the Garage bucket, which already
+lists and deletes there: storage-service's own erasure tests run against the same
+`--single-node --default-bucket` setup, so the local stack needs no change.
+
+#### Organization deletion enable order
+
+Each step needs the previous one in the environment, on every replica.
+
+1. **Broker, secrets and switches.** This repository's grants, applied by the agent (the broker
+   restarts with the new `NATS_SERVER_CONF_SHA256`): the 28 durables of the ten consumers
+   ([messaging](messaging.md#organization-deletion)). The operator adds to `secrets.sops.env`:
+   the eleven switches set to `false`; `ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET` if the
+   environment lacks it; the missing key pairs among the ten readers; and the addresses
+   `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`,
+   `STORAGE_ORGANIZATION_SERVICE_URL`, `DOCUMENT_ORGANIZATION_SERVICE_URL`,
+   `AUTOMATION_ORGANIZATION_SERVICE_URL` and `BILLING_ORGANIZATION_SERVICE_URL`. Then the
+   [object storage permissions](#object-storage-permissions-of-the-erasure).
+2. **Releases, switches off.** Each release of the table above runs on every replica, the
+   organization-service one included (its access cut and export do not depend on its switch), and
+   identity-service's, whose API token fence by `apiTokenGeneration` is always on.
+3. **Consumers, one at a time, in any order.** For each of the ten, set its switch to `true` and
+   check that it is ready before the next:
+   - its container is healthy again after the agent recreated it (a missing variable stops it at
+     start-up and names the variable);
+   - each of its durables exists, created by its subscription, and has nothing pending
+     ([consumer checks](messaging.md#organization-deletion-durables));
+   - within its recovery interval (10 minutes, 15 for notification-service), its logs show no
+     failed read of the export: no `503 organization.unavailable` (the cursor secret is missing),
+     no refused internal token (organization-service does not trust its key), no connection error
+     (its address is wrong).
+4. **Scheduling.** Once the ten consumers are ready, set `ORGANIZATION_DELETION_ENABLED=true`. Check
+   that `GET /v1/organization/deletion-impact` of an owner no longer answers `503`. No consumer
+   joins after this step: a service added later goes through the same steps before it keeps data
+   of organizations.
+
+Rollback.
+
+- **Scheduling.** Setting `ORGANIZATION_DELETION_ENABLED` to `false` stops new schedulings and
+  cancellations by the owners; the deletions already scheduled are still carried out at their
+  `deleteAt` by organization-service. Never roll organization-service back below
+  Cadenway/cadenway-organization-service#63 while a deletion is pending or an erasure unfinished:
+  turn the switch off first, wait until every pending deletion is cancelled or carried out, and run
+  the check of its `src/modules/organizations/MODULE.md` ("Deletion of an organization") until it
+  returns `0` and `0`. A deletion that must not wait for its date blocks the rollback: roll forward.
+- **identity-service.** Once `ORGANIZATION_DELETION_ENABLED` has been on, its release with
+  Cadenway/cadenway-identity-service#50 is the minimum rollback target (the API token fence): roll
+  forward only.
+- **search-service and realtime-gateway.** Never roll back below their deletion release while a
+  deletion is pending or an erasure is unfinished (their `MODULE.md`, "Rollout").
+- **billing-service.** The previous release ignores the tombstones, which must stay for the deletion
+  to remain final.
+- **The other consumers** document no rollback floor. Since the previous releases neither consume
+  the events nor check the tombstones, treat them the same way: no rollback below the deletion
+  release while a deletion is pending or an erasure unfinished.
+- **A consumer switch.** Turn it off only while `ORGANIZATION_DELETION_ENABLED` is off and no
+  deletion is pending: off, the service ignores the events, which wait in `EVENTS` for at most
+  seven days, and the final deletions it missed are recovered once it is on again. Its durables
+  stay on the broker until an operator removes them; keep the grants until no running release uses
+  them.
+
+Watch the 28 durables daily with the
+[organization deletion checks](messaging.md#organization-deletion-durables), and the erasures in
+each service's logs: no environment runs an alerting stack yet.
+
+#### Git webhook receivers of a deleted organization
+
+integration-service erases the Git data of a deleted organization and disables its receivers, but
+their signing secrets live in `GIT_WEBHOOK_RECEIVERS`, in `secrets.sops.env`, which the service
+cannot change. A delivery they sign is already refused. When the erasure finds receivers of the
+organization still configured, it logs the warning
+`Remove the receivers of an erased organization from GIT_WEBHOOK_RECEIVERS`, with the
+`organizationId` and the `bindingIds`, never a secret. On that warning:
+
+1. Open the environment's secrets with `sops edit environments/<env>/secrets.sops.env`.
+2. Remove from the JSON array of `GIT_WEBHOOK_RECEIVERS` each entry whose binding id is listed,
+   keeping the others unchanged, and save; commit through a pull request.
+3. Once the agent applied it, the integration-service containers restart with the shorter list.
+   Delete the webhooks on the Git provider side too, if the organization's owner did not.
+
+The `git-binding` command of integration-service refuses to register a deleted organization again.
+
 ## Secrets
 
 Besides those of the [database](database.md#variables) and of the
@@ -534,6 +723,10 @@ Besides those of the [database](database.md#variables) and of the
 | `SALES_CONTACT_EMAIL`                                                                                                                                                                                                                                                                        | notification-service, at step 3 of the [enable order](#enable-order)                                                                                 |
 | `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`, `API_USAGE_METERING_ENABLED`                                                                                                                                                                                | billing-service and api-gateway ([usage metering](#monthly-usage-metering))                                                                          |
 | `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED`                                                                                 | billing-service, notification-service, organization-service, api-gateway and automation-service ([quota enforcement](#quota-enforcement-and-alerts)) |
+| The eleven `…ORGANIZATION_DELETION_ENABLED` switches, `ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET`                                                                                                                                                                                         | the ten consumers and organization-service ([organization deletion](#organization-deletion))                                                         |
+| `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`, `STORAGE_ORGANIZATION_SERVICE_URL`, `DOCUMENT_ORGANIZATION_SERVICE_URL`, `AUTOMATION_ORGANIZATION_SERVICE_URL`                                                                                                 | the same consumers, at their step of the [enable order](#organization-deletion-enable-order)                                                         |
+| `TASK_SERVICE_INTERNAL_TOKEN_*`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_*`, `SEARCH_SERVICE_INTERNAL_TOKEN_*`, `NOTIFICATION_SERVICE_INTERNAL_TOKEN_*`                                                                                                                                             | the issuer, and organization-service, which trusts it for the export of the deleted organizations                                                    |
+| `GIT_WEBHOOK_RECEIVERS`                                                                                                                                                                                                                                                                      | integration-service: the signing secrets of its Git webhook receivers ([deleted organizations](#git-webhook-receivers-of-a-deleted-organization))    |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are
 edited in one place. JSON values need no quoting in the file: the agent writes each value between
