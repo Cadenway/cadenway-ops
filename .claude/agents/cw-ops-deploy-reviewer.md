@@ -4,6 +4,7 @@ description: "Use to review a change of environments/ or compose/ in cadenway-op
 tools: Skill, Read, Grep, Glob, Bash
 model: opus
 effort: high
+color: yellow
 ---
 
 ## Assignment and execution boundaries

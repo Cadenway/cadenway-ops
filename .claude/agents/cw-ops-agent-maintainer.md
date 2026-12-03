@@ -4,6 +4,7 @@ description: "Use to change the GitOps agent of cadenway-ops: pull the repositor
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: xhigh
+color: orange
 ---
 
 ## Assignment and execution boundaries

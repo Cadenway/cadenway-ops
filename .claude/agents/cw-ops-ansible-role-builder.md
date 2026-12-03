@@ -4,6 +4,7 @@ description: "Use to write or change Ansible roles and playbooks of cadenway-ops
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries

@@ -4,6 +4,7 @@ description: "Use to change the Docker Compose layer of cadenway-ops: compose.ya
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries

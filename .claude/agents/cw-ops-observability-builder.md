@@ -4,6 +4,7 @@ description: "Use to add observability to cadenway-ops: log collection, metrics,
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries
