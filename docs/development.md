@@ -153,11 +153,27 @@ load. The ownership transfer invalidation also needs a `realtime-gateway` built 
 check the latch in covers mode (Cadenway/cadenway-realtime-gateway#37): pull and rebuild it, or no
 socket is admitted.
 
-A `compose/.env` copied from an earlier `.env.example` keeps a feature off with its old line. Delete
-these lines from it (or set them to `true`, and the address to `sales@cadenway.localhost`; the three Billing
-switches that follow a prerequisite, `BILLING_NEW_FREE_LIMITS_ENABLED`, `BILLING_SALES_REQUESTS_ENABLED`
-and `BILLING_SEAT_DECREASE_ENABLED`, and `IDENTITY_MEMBER_ACTIVITY_ENABLED` are better deleted), then
-`docker compose up -d`:
+A `compose/.env` copied from an earlier `.env.example` keeps a feature off with its old line, and
+keeps an old `true` line over the fallbacks of `compose.local.yaml`. Upgrade it in two steps, then
+`docker compose up -d`.
+
+1. Delete the lines below from `compose/.env` when they hold `false` (or set them to `true`, and the
+   address to `sales@cadenway.localhost`; `BILLING_NEW_FREE_LIMITS_ENABLED`,
+   `BILLING_SALES_REQUESTS_ENABLED`, `BILLING_SEAT_DECREASE_ENABLED` and
+   `IDENTITY_MEMBER_ACTIVITY_ENABLED`, which follow a prerequisite, are better deleted).
+2. Delete the `BILLING_SEAT_DECREASE_ENABLED=true` line that the previous `.env.example` set while
+   `BILLING_STRIPE_SETTLEMENT_ENABLED` stayed `false`. An explicit line overrides the fallback, so
+   with it billing-service stops at start-up and restarts in a loop, logging:
+
+   ```text
+   ConfigError: BILLING_SEAT_DECREASE_ENABLED: Stripe settlement is required to schedule seat decreases.
+   ```
+
+   Without the line the seat decreases follow the settlement and stay off. To keep them on instead, set
+   `BILLING_STRIPE_SETTLEMENT_ENABLED=true` with the workstation's own Stripe test keys, prices and
+   webhook secrets.
+
+The lines of step 1:
 
 ```text
 API_CALLS_QUOTA_ENFORCED=false

@@ -113,6 +113,20 @@ sed -e 's/^REALTIME_OWNERSHIP_TRANSFERS_ENABLED=.*/REALTIME_OWNERSHIP_TRANSFERS_
 printf 'BILLING_USAGE_ENABLED=false\nBILLING_STRIPE_SETTLEMENT_ENABLED=true\n' >>"$WORK/coupled.env"
 docker compose --env-file "$MOUNT/coupled.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-coupled.json" 2>/dev/null
+# A compose/.env copied from the previous .env.example, which set the four switches below on with the
+# Stripe settlement off; then the same file upgraded as docs/development.md documents (the seat
+# decreases line deleted), and with the settlement turned on instead.
+printf '%s\n' BILLING_NEW_FREE_LIMITS_ENABLED=true BILLING_SEAT_DECREASE_ENABLED=true \
+  BILLING_SALES_REQUESTS_ENABLED=true IDENTITY_MEMBER_ACTIVITY_ENABLED=true >"$WORK/previous-lines"
+cat "$WORK/.env" "$WORK/previous-lines" >"$WORK/previous.env"
+docker compose --env-file "$MOUNT/previous.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-previous.json" 2>/dev/null
+grep -v '^BILLING_SEAT_DECREASE_ENABLED=true$' "$WORK/previous.env" >"$WORK/upgraded.env"
+docker compose --env-file "$MOUNT/upgraded.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-upgraded.json" 2>/dev/null
+{ cat "$WORK/previous.env"; echo BILLING_STRIPE_SETTLEMENT_ENABLED=true; } >"$WORK/settled.env"
+docker compose --env-file "$MOUNT/settled.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-settled.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -127,6 +141,11 @@ const domainStack = JSON.parse(readFileSync('/work/config-domain.json', 'utf8'))
 const defaultStack = JSON.parse(readFileSync('/work/config-defaults.json', 'utf8')).services;
 // The same stack with the prerequisites of the coupled switches turned off, and the Stripe settlement on.
 const coupledStack = JSON.parse(readFileSync('/work/config-coupled.json', 'utf8')).services;
+// The stack from a compose/.env copied from the previous .env.example, then upgraded as documented,
+// then with the Stripe settlement turned on instead.
+const previousStack = JSON.parse(readFileSync('/work/config-previous.json', 'utf8')).services;
+const upgradedStack = JSON.parse(readFileSync('/work/config-upgraded.json', 'utf8')).services;
+const settledStack = JSON.parse(readFileSync('/work/config-settled.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -330,7 +349,7 @@ const startupRequirements = [
   ['document-service', 'DOCUMENT_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
   ['search-service', 'SEARCH_ORGANIZATION_DELETION_ENABLED', ['MEILI_URL', 'MEILI_API_KEY']],
 ];
-for (const [label, stack] of [['.env.example', services], ['the Compose defaults', defaultStack]]) {
+for (const [label, stack] of [['.env.example', services], ['the Compose defaults', defaultStack], ['the upgraded previous .env', upgradedStack]]) {
   for (const [name, variable, needs] of startupRequirements) {
     const { environment } = stack[name];
     if (environment[variable] !== 'true') continue;
@@ -341,6 +360,17 @@ for (const [label, stack] of [['.env.example', services], ['the Compose defaults
     }
   }
 }
+// The previous .env.example set BILLING_SEAT_DECREASE_ENABLED=true with the settlement off. A
+// compose/.env copied from it keeps that line over the fallback, so billing-service refuses to
+// start (the conflict the upgrade step of docs/development.md removes); deleting the line, or
+// turning the settlement on, gives a consistent pair.
+const pair = (stack) => {
+  const { BILLING_SEAT_DECREASE_ENABLED: decreases, BILLING_STRIPE_SETTLEMENT_ENABLED: settlement } = stack['billing-service'].environment;
+  return `${decreases}/${settlement}`;
+};
+if (pair(previousStack) !== 'true/false') fail('the previous .env no longer reproduces the seat decreases conflict');
+if (pair(upgradedStack) !== 'false/false') fail('the upgraded previous .env does not leave the seat decreases off');
+if (pair(settledStack) !== 'true/true') fail('the previous .env with the settlement on is not consistent');
 // The publishers of what notification-service e-mails, and task-service for the automation
 // triggers, start once those consumers are ready: their durables start from new events.
 for (const name of ['identity-service', 'organization-service', 'billing-service', 'task-service']) {
