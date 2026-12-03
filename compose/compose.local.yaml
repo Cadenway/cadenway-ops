@@ -286,8 +286,9 @@ services:
       IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       IDENTITY_ORGANIZATION_DELETION_ENABLED: ${IDENTITY_ORGANIZATION_DELETION_ENABLED:-true}
       # Records the member activity of marked introspections (user.activity-recorded.v1)
-      # (docs/service-environment.md#member-last-activity).
-      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-true}
+      # (docs/service-environment.md#member-last-activity). The service refuses to start with it on
+      # and the deletion off, so it follows the deletion switch unless compose/.env sets it.
+      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-${IDENTITY_ORGANIZATION_DELETION_ENABLED:-true}}
       # The OAuth sign-in providers, as in the service's definition; empty, every one stays off
       # (docs/service-environment.md#social-sign-in).
       SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}
@@ -390,10 +391,14 @@ services:
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
       # The B14 switches (docs/service-environment.md#billing-rollout). The sales requests go to
       # SALES_CONTACT_EMAIL, in Mailpit. Stripe runs in test mode on a workstation, and its
-      # switches stay off until compose/.env holds the workstation's own Stripe test keys.
-      BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-true}
-      BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-true}
-      BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-true}
+      # switches stay off until compose/.env holds the workstation's own Stripe test keys. The
+      # service refuses to start with a switch on and its prerequisite off, so each follows the
+      # one it needs unless compose/.env sets it: the Free limits migration and the sales requests
+      # need the usage (BILLING_USAGE_ENABLED), and the seat decreases need the Stripe settlement,
+      # so they stay off until the workstation turns the settlement on.
+      BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-${BILLING_USAGE_ENABLED:-true}}
+      BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-${BILLING_STRIPE_SETTLEMENT_ENABLED:-false}}
+      BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-${BILLING_USAGE_ENABLED:-true}}
       # The B15 monthly counters (docs/service-environment.md#monthly-usage-metering).
       BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-true}
       BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-true}

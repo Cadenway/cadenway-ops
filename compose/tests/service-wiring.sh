@@ -104,12 +104,38 @@ docker compose --env-file "$MOUNT/domain.env" -f compose.yaml -f compose.local.y
 grep -Ev '^([A-Z0-9_]+_(ENABLED|ENFORCED)|SALES_CONTACT_EMAIL)=' "$WORK/.env" >"$WORK/defaults.env"
 docker compose --env-file "$MOUNT/defaults.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-defaults.json" 2>/dev/null
-# The same stack with the realtime ownership invalidation and the API metering turned off in
-# compose/.env: the transfers and the API call allowance follow them.
+# The same stack with the prerequisites turned off in compose/.env: the realtime ownership
+# invalidation, the API metering, Billing usage and the identity deletion; and the Stripe settlement
+# turned on. What needs them follows them.
 sed -e 's/^REALTIME_OWNERSHIP_TRANSFERS_ENABLED=.*/REALTIME_OWNERSHIP_TRANSFERS_ENABLED=false/' \
-  -e 's/^API_USAGE_METERING_ENABLED=.*/API_USAGE_METERING_ENABLED=false/' "$WORK/.env" >"$WORK/coupled.env"
+  -e 's/^API_USAGE_METERING_ENABLED=.*/API_USAGE_METERING_ENABLED=false/' \
+  -e 's/^IDENTITY_ORGANIZATION_DELETION_ENABLED=.*/IDENTITY_ORGANIZATION_DELETION_ENABLED=false/' "$WORK/.env" >"$WORK/coupled.env"
+printf 'BILLING_USAGE_ENABLED=false\nBILLING_STRIPE_SETTLEMENT_ENABLED=true\n' >>"$WORK/coupled.env"
 docker compose --env-file "$MOUNT/coupled.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-coupled.json" 2>/dev/null
+# A compose/.env copied from the previous .env.example, which set the four switches below on with the
+# Stripe settlement off; then the same file upgraded as docs/development.md documents (the four
+# lines deleted, whatever their value), and with the settlement turned on instead. Each prerequisite
+# is then turned off in turn, on the previous file and on the upgraded one.
+printf '%s\n' BILLING_NEW_FREE_LIMITS_ENABLED=true BILLING_SEAT_DECREASE_ENABLED=true \
+  BILLING_SALES_REQUESTS_ENABLED=true IDENTITY_MEMBER_ACTIVITY_ENABLED=true >"$WORK/previous-lines"
+cat "$WORK/.env" "$WORK/previous-lines" >"$WORK/previous.env"
+docker compose --env-file "$MOUNT/previous.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-previous.json" 2>/dev/null
+grep -Ev '^(BILLING_NEW_FREE_LIMITS_ENABLED|BILLING_SEAT_DECREASE_ENABLED|BILLING_SALES_REQUESTS_ENABLED|IDENTITY_MEMBER_ACTIVITY_ENABLED)=' \
+  "$WORK/previous.env" >"$WORK/upgraded.env"
+docker compose --env-file "$MOUNT/upgraded.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-upgraded.json" 2>/dev/null
+{ cat "$WORK/previous.env"; echo BILLING_STRIPE_SETTLEMENT_ENABLED=true; } >"$WORK/settled.env"
+docker compose --env-file "$MOUNT/settled.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-settled.json" 2>/dev/null
+for file in previous upgraded; do
+  for prerequisite in BILLING_USAGE_ENABLED IDENTITY_ORGANIZATION_DELETION_ENABLED; do
+    { grep -v "^$prerequisite=" "$WORK/$file.env"; echo "$prerequisite=false"; } >"$WORK/$file-no-$prerequisite.env"
+    docker compose --env-file "$MOUNT/$file-no-$prerequisite.env" -f compose.yaml -f compose.local.yaml \
+      --profile full config --format json >"$WORK/config-$file-no-$prerequisite.json" 2>/dev/null
+  done
+done
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -122,8 +148,16 @@ const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).s
 const domainStack = JSON.parse(readFileSync('/work/config-domain.json', 'utf8')).services;
 // The same stack rendered from compose/.env without its feature switch lines.
 const defaultStack = JSON.parse(readFileSync('/work/config-defaults.json', 'utf8')).services;
-// The same stack with REALTIME_OWNERSHIP_TRANSFERS_ENABLED and API_USAGE_METERING_ENABLED off.
+// The same stack with the prerequisites of the coupled switches turned off, and the Stripe settlement on.
 const coupledStack = JSON.parse(readFileSync('/work/config-coupled.json', 'utf8')).services;
+// The stack from a compose/.env copied from the previous .env.example, then upgraded as documented,
+// then with the Stripe settlement turned on instead.
+const previousStack = JSON.parse(readFileSync('/work/config-previous.json', 'utf8')).services;
+const upgradedStack = JSON.parse(readFileSync('/work/config-upgraded.json', 'utf8')).services;
+const settledStack = JSON.parse(readFileSync('/work/config-settled.json', 'utf8')).services;
+// The previous and the upgraded files with Billing usage, then the identity deletion, turned off.
+const withoutPrerequisite = (file, prerequisite) =>
+  JSON.parse(readFileSync(`/work/config-${file}-no-${prerequisite}.json`, 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -231,7 +265,8 @@ for (const [name, variables] of Object.entries(required)) {
 // The local feature switches (docs/development.md#local-feature-switches): every finished feature
 // whose prerequisites the stack provides is on, under the name its service reads, both as
 // .env.example sets it and as compose.local.yaml defaults it for a compose/.env without the line.
-// Stripe stays off and in test mode until a workstation adds its own test keys.
+// Stripe stays off and in test mode until a workstation adds its own test keys, and so do the seat
+// decreases, which billing-service refuses to start without the Stripe settlement.
 const localSwitches = [
   ['api-gateway', 'API_USAGE_METERING_ENABLED', 'true'], ['api-gateway', 'API_CALLS_QUOTA_ENFORCED', 'true'],
   ['realtime-gateway', 'REALTIME_GIT_RELAYS_ENABLED', 'true'], ['realtime-gateway', 'REALTIME_PERSONAL_NOTICES_ENABLED', 'true'],
@@ -243,7 +278,7 @@ const localSwitches = [
   ['organization-service', 'ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED', 'true'],
   ['organization-service', 'INVITATION_BATCH_BUDGET_ENFORCED', 'true'], ['organization-service', 'OWNERSHIP_TRANSFERS_ENABLED', 'true'],
   ['billing-service', 'BILLING_USAGE_ENABLED', 'true'], ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'true'],
-  ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED', 'true'], ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED', 'true'],
+  ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED', 'false'], ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED', 'true'],
   ['billing-service', 'BILLING_API_USAGE_METERING_ENABLED', 'true'], ['billing-service', 'BILLING_AUTOMATION_RUN_METERING_ENABLED', 'true'],
   ['billing-service', 'BILLING_QUOTA_THRESHOLD_V2_ENABLED', 'true'],
   ['billing-service', 'BILLING_STRIPE_WEBHOOK_MODE', 'test'], ['billing-service', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'false'],
@@ -282,12 +317,89 @@ for (const [label, stack] of [['.env.example', services], ['the Compose defaults
 }
 // A switch whose feature needs another one follows it unless compose/.env sets it: the transfers
 // of ownership need the realtime invalidation, and the gateway refuses to start with the API call
-// allowance on and the metering off.
-for (const [name, variable] of [
-  ['realtime-gateway', 'REALTIME_OWNERSHIP_TRANSFERS_ENABLED'], ['organization-service', 'OWNERSHIP_TRANSFERS_ENABLED'],
-  ['api-gateway', 'API_USAGE_METERING_ENABLED'], ['api-gateway', 'API_CALLS_QUOTA_ENFORCED'],
+// allowance on and the metering off; billing-service refuses to start with the Free limits
+// migration or the sales requests on and Billing usage off, or with the seat decreases on and the
+// Stripe settlement off; identity-service, with the member activity on and the deletion off.
+for (const [name, variable, expected] of [
+  ['realtime-gateway', 'REALTIME_OWNERSHIP_TRANSFERS_ENABLED', 'false'], ['organization-service', 'OWNERSHIP_TRANSFERS_ENABLED', 'false'],
+  ['api-gateway', 'API_USAGE_METERING_ENABLED', 'false'], ['api-gateway', 'API_CALLS_QUOTA_ENFORCED', 'false'],
+  ['billing-service', 'BILLING_USAGE_ENABLED', 'false'], ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'false'],
+  ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED', 'false'],
+  ['billing-service', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'true'], ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED', 'true'],
+  ['identity-service', 'IDENTITY_ORGANIZATION_DELETION_ENABLED', 'false'], ['identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED', 'false'],
 ]) {
-  if (coupledStack[name].environment[variable] !== 'false') fail(`${name} ${variable} does not follow its prerequisite`);
+  if (coupledStack[name].environment[variable] !== expected) fail(`${name} ${variable} does not follow its prerequisite`);
+}
+// The start-up refusals of the backends that tie a switch to another switch or to a setting, from
+// the validators of their configuration. With the switches of .env.example, and with none and no
+// Stripe key, no switch is on while what it needs is off or unset, so every service starts.
+// [service, switch, what it needs]: a switch of the same service, or one of its settings.
+const startupRequirements = [
+  ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED', ['BILLING_STRIPE_SETTLEMENT_ENABLED']],
+  ['billing-service', 'BILLING_STRIPE_FREE_RETURN_ENABLED', ['BILLING_STRIPE_SETTLEMENT_ENABLED']],
+  ['billing-service', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED', ['BILLING_STRIPE_SETTLEMENT_ENABLED']],
+  ['billing-service', 'BILLING_STRIPE_SETTLEMENT_ENABLED', ['BILLING_STRIPE_API_KEY', 'BILLING_STRIPE_WEBHOOK_SECRETS', 'BILLING_STRIPE_TEAM_PRICE_IDS']],
+  ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED', ['BILLING_USAGE_ENABLED']],
+  ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED', ['BILLING_USAGE_ENABLED', 'IDENTITY_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['billing-service', 'BILLING_USAGE_ENABLED', ['ORGANIZATION_SERVICE_URL', 'STORAGE_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['billing-service', 'BILLING_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['api-gateway', 'API_CALLS_QUOTA_ENFORCED', ['API_USAGE_METERING_ENABLED']],
+  ['api-gateway', 'API_USAGE_METERING_ENABLED', ['NATS_URL']],
+  ['identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED', ['IDENTITY_ORGANIZATION_DELETION_ENABLED']],
+  ['identity-service', 'IDENTITY_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL']],
+  ['organization-service', 'ORGANIZATION_DELETION_ENABLED', ['SEARCH_PROJECTION_CURSOR_SECRET']],
+  ['notification-service', 'NOTIFICATION_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'IDENTITY_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['task-service', 'TASK_IMPORTS_ENABLED', ['STORAGE_SERVICE_URL', 'TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['storage-service', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', ['BILLING_SERVICE_URL', 'STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['storage-service', 'STORAGE_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['storage-service', 'STORAGE_IMPORTS_ENABLED', ['S3_ENDPOINT', 'TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS']],
+  ['automation-service', 'AUTOMATION_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['automation-service', 'AUTOMATION_RUNS_QUOTA_ENFORCED', ['BILLING_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['automation-service', 'AUTOMATION_TASK_TRIGGERS_ENABLED', ['TASK_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['automation-service', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', ['TASK_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['integration-service', 'INTEGRATION_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['document-service', 'DOCUMENT_ORGANIZATION_DELETION_ENABLED', ['ORGANIZATION_SERVICE_URL', 'INTERNAL_TOKEN_PRIVATE_JWK']],
+  ['search-service', 'SEARCH_ORGANIZATION_DELETION_ENABLED', ['MEILI_URL', 'MEILI_API_KEY']],
+];
+for (const [label, stack] of [['.env.example', services], ['the Compose defaults', defaultStack], ['the upgraded previous .env', upgradedStack]]) {
+  for (const [name, variable, needs] of startupRequirements) {
+    const { environment } = stack[name];
+    if (environment[variable] !== 'true') continue;
+    for (const need of needs) {
+      if (environment[need] === undefined || environment[need] === '' || environment[need] === 'false') {
+        fail(`${name} ${variable} is on without ${need} with ${label}`);
+      }
+    }
+  }
+}
+// The previous .env.example set BILLING_SEAT_DECREASE_ENABLED=true with the settlement off. A
+// compose/.env copied from it keeps that line over the fallback, so billing-service refuses to
+// start (the conflict the upgrade step of docs/development.md removes); deleting the line, or
+// turning the settlement on, gives a consistent pair.
+const pair = (stack) => {
+  const { BILLING_SEAT_DECREASE_ENABLED: decreases, BILLING_STRIPE_SETTLEMENT_ENABLED: settlement } = stack['billing-service'].environment;
+  return `${decreases}/${settlement}`;
+};
+if (pair(previousStack) !== 'true/false') fail('the previous .env no longer reproduces the seat decreases conflict');
+if (pair(upgradedStack) !== 'false/false') fail('the upgraded previous .env does not leave the seat decreases off');
+if (pair(settledStack) !== 'true/true') fail('the previous .env with the settlement on is not consistent');
+// The previous example also set the other three switches on. Kept as explicit lines, they stay on
+// when a workstation later turns their prerequisite off, and the service refuses to start; deleted
+// as documented, each follows its prerequisite.
+const dependents = [
+  ['BILLING_USAGE_ENABLED', 'billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED'],
+  ['BILLING_USAGE_ENABLED', 'billing-service', 'BILLING_SALES_REQUESTS_ENABLED'],
+  ['IDENTITY_ORGANIZATION_DELETION_ENABLED', 'identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED'],
+];
+for (const [prerequisite, name, variable] of dependents) {
+  const kept = withoutPrerequisite('previous', prerequisite)[name].environment;
+  if (kept[prerequisite] !== 'false' || kept[variable] !== 'true') {
+    fail(`the previous .env no longer reproduces ${variable} on with ${prerequisite} off`);
+  }
+  const followed = withoutPrerequisite('upgraded', prerequisite)[name].environment;
+  if (followed[prerequisite] !== 'false' || followed[variable] !== 'false') {
+    fail(`the upgraded previous .env keeps ${variable} on with ${prerequisite} off`);
+  }
 }
 // The publishers of what notification-service e-mails, and task-service for the automation
 // triggers, start once those consumers are ready: their durables start from new events.
