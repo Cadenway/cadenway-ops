@@ -104,6 +104,12 @@ docker compose --env-file "$MOUNT/domain.env" -f compose.yaml -f compose.local.y
 grep -Ev '^([A-Z0-9_]+_(ENABLED|ENFORCED)|SALES_CONTACT_EMAIL)=' "$WORK/.env" >"$WORK/defaults.env"
 docker compose --env-file "$MOUNT/defaults.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-defaults.json" 2>/dev/null
+# The same stack with the realtime ownership invalidation and the API metering turned off in
+# compose/.env: the transfers and the API call allowance follow them.
+sed -e 's/^REALTIME_OWNERSHIP_TRANSFERS_ENABLED=.*/REALTIME_OWNERSHIP_TRANSFERS_ENABLED=false/' \
+  -e 's/^API_USAGE_METERING_ENABLED=.*/API_USAGE_METERING_ENABLED=false/' "$WORK/.env" >"$WORK/coupled.env"
+docker compose --env-file "$MOUNT/coupled.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-coupled.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -116,6 +122,8 @@ const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).s
 const domainStack = JSON.parse(readFileSync('/work/config-domain.json', 'utf8')).services;
 // The same stack rendered from compose/.env without its feature switch lines.
 const defaultStack = JSON.parse(readFileSync('/work/config-defaults.json', 'utf8')).services;
+// The same stack with REALTIME_OWNERSHIP_TRANSFERS_ENABLED and API_USAGE_METERING_ENABLED off.
+const coupledStack = JSON.parse(readFileSync('/work/config-coupled.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -271,6 +279,27 @@ for (const [label, stack] of [['.env.example', services], ['the Compose defaults
   if (stack['nats-streams'].environment?.REALTIME_LOCAL_INVALIDATION_DURABLES !== 'relay-organization-ownership-transferred') {
     fail(`nats-streams does not latch the ownership transfer invalidation with ${label}`);
   }
+}
+// A switch whose feature needs another one follows it unless compose/.env sets it: the transfers
+// of ownership need the realtime invalidation, and the gateway refuses to start with the API call
+// allowance on and the metering off.
+for (const [name, variable] of [
+  ['realtime-gateway', 'REALTIME_OWNERSHIP_TRANSFERS_ENABLED'], ['organization-service', 'OWNERSHIP_TRANSFERS_ENABLED'],
+  ['api-gateway', 'API_USAGE_METERING_ENABLED'], ['api-gateway', 'API_CALLS_QUOTA_ENFORCED'],
+]) {
+  if (coupledStack[name].environment[variable] !== 'false') fail(`${name} ${variable} does not follow its prerequisite`);
+}
+// The publishers of what notification-service e-mails, and task-service for the automation
+// triggers, start once those consumers are ready: their durables start from new events.
+for (const name of ['identity-service', 'organization-service', 'billing-service', 'task-service']) {
+  const dependency = services[name].depends_on?.['notification-service'];
+  if (dependency?.condition !== 'service_healthy' || dependency.required === false) {
+    fail(`${name} does not wait for notification-service`);
+  }
+}
+const automation = services['task-service'].depends_on?.['automation-service'];
+if (automation?.condition !== 'service_healthy' || automation.required !== false) {
+  fail('task-service does not wait for automation-service when it runs');
 }
 if ('MEMBER_ACTIVITY_EVENTS_ENABLED' in services['organization-service'].environment) {
   fail('organization-service still has MEMBER_ACTIVITY_EVENTS_ENABLED');

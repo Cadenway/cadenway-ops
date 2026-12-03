@@ -35,6 +35,13 @@ x-data: &data
   nats-streams:
     condition: service_healthy
 
+# A service that publishes what notification-service e-mails waits for it: its e-mail durables start
+# from new events, and it is healthy once every durable exists (the readiness of
+# @cadenway/nest-messaging).
+x-notification-ready: &notification-ready
+  notification-service:
+    condition: service_healthy
+
 x-redis: &redis
   redis:
     condition: service_healthy
@@ -195,9 +202,10 @@ services:
       API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-true}
       # The monthly API call allowance (429 quota.api-calls-exceeded,
       # docs/service-environment.md#quota-enforcement-and-alerts). It needs the metering above: the
-      # gateway refuses to start with enforcement on and metering off. It serves whenever Billing
-      # cannot answer, as with the `core` profile, which does not start billing-service.
-      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-true}
+      # gateway refuses to start with enforcement on and metering off, so it follows the metering
+      # switch unless compose/.env sets it. It serves whenever Billing cannot answer, as with the
+      # `core` profile, which does not start billing-service.
+      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-${API_USAGE_METERING_ENABLED:-true}}
       NATS_URL: ${NATS_URL}
       NATS_USER: api-gateway
       NATS_PASSWORD: ${API_GATEWAY_NATS_PASSWORD}
@@ -295,7 +303,10 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-identity-service/src
-    depends_on: *data
+    # notification-service creates its e-mail durables from new events only, and is ready once each
+    # exists: an event identity publishes before then would send no e-mail.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   organization-service:
     profiles: [core, full]
@@ -337,10 +348,11 @@ services:
       # The replay budget of keyed invitation batches; the gateway relays its 429 since
       # Cadenway/cadenway-api-gateway#60.
       INVITATION_BATCH_BUDGET_ENFORCED: ${INVITATION_BATCH_BUDGET_ENFORCED:-true}
-      # The transfer of ownership routes, once identity-service, task-service and the realtime
-      # gateway consume organization.ownership-transferred.v1, as they do locally
-      # (docs/service-environment.md#ownership-transfers).
-      OWNERSHIP_TRANSFERS_ENABLED: ${OWNERSHIP_TRANSFERS_ENABLED:-true}
+      # The transfer of ownership routes, only while identity-service, task-service and the realtime
+      # gateway consume organization.ownership-transferred.v1: it follows the gateway's switch
+      # unless compose/.env sets it, so turning REALTIME_OWNERSHIP_TRANSFERS_ENABLED off turns the
+      # transfers off too (docs/service-environment.md#ownership-transfers).
+      OWNERSHIP_TRANSFERS_ENABLED: ${OWNERSHIP_TRANSFERS_ENABLED:-${REALTIME_OWNERSHIP_TRANSFERS_ENABLED:-true}}
       # Serves the scheduling of deletions, after the deletion switch of every consumer on a host;
       # a fresh local stack starts them together, since scheduling waits for an owner and each
       # consumer recovers missed deletions (docs/service-environment.md#organization-deletion).
@@ -357,7 +369,9 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-organization-service/src
-    depends_on: *data
+    # As identity-service: the invitation e-mails start from new events.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   billing-service:
     profiles: [full]
@@ -418,7 +432,10 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-billing-service/src
-    depends_on: *data
+    # The alerts of the quota crossings start from new events: Billing publishes after their
+    # durables exist.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   task-service:
     profiles: [core, full]
@@ -455,7 +472,13 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-task-service/src
-    depends_on: *data
+    # The inbox e-mails and the automation triggers start from new events: task-service publishes
+    # after their durables exist. automation-service runs with the `full` profile only.
+    depends_on:
+      <<: [*data, *notification-ready]
+      automation-service:
+        condition: service_healthy
+        required: false
 
   document-service:
     profiles: [full]

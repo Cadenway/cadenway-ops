@@ -93,10 +93,29 @@ The Terraform and Ansible credentials are managed outside this repository.
 The local stack turns on every finished feature whose prerequisites it provides, so each can be
 tried on a workstation; staging and production keep their own switches in `secrets.sops.env`
 ([environment of the backends](service-environment.md)). `compose.local.yaml` defaults each switch
-to the value below and `compose/.env.example` sets it; a line in `compose/.env` overrides both. A
-fresh stack starts them together: where a host needs consumers before producers, the feature waits
-for a user action or recovers what it missed, as the linked sections say. The features of a service
-outside `core` need the `full` profile.
+to the value below and `compose/.env.example` sets it; a line in `compose/.env` overrides both.
+Two switches follow the one they need unless `compose/.env` sets them, and `.env.example` leaves
+them out: `OWNERSHIP_TRANSFERS_ENABLED` follows `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`, so turning
+the realtime invalidation off turns the transfers off, and `API_CALLS_QUOTA_ENFORCED` follows
+`API_USAGE_METERING_ENABLED`, without which the gateway refuses to start.
+`AUTOMATION_RUNS_QUOTA_ENFORCED` stays independent: automation-service runs its executions whenever
+Billing cannot answer, a metering switch off included. The features of a service outside `core`
+need the `full` profile.
+
+A fresh stack starts the switches together, in an order that loses no event:
+
+- A consumer that starts from new events comes up before its publisher. notification-service creates
+  its e-mail durables that way (security, sign-in provider, invitation, inbox and quota alert
+  e-mails) and is healthy once each exists, so identity-service, organization-service, task-service
+  and billing-service wait for it (`depends_on`, `service_healthy`). task-service also waits for
+  automation-service, whose trigger durables start from new events, when the `full` profile runs it.
+- The other consumers start from what `EVENTS` still holds (member activity, the audit entries, the
+  usage counters, the ownership transfer projections and relay) or recover what they missed from
+  organization-service's export (the organization deletion), so their order does not matter. The
+  realtime notices that start from new events go to connected sockets only, and none exists before
+  the gateway runs.
+- The realtime gateway waits for `nats-streams`, which latches the ownership transfer invalidation
+  first.
 
 | Switch (in `compose/.env`)                                                                                                                                                                                   | Service                                                      | Local default                      | Prerequisite the stack provides                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |

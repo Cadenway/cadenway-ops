@@ -774,9 +774,11 @@ a gateway release with the covers mode of its latch check. Then, in this order:
 `REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true`, and `OWNERSHIP_TRANSFERS_ENABLED=true`.
 
 The local stack builds the gateway from its sources, which have the covers mode
-(Cadenway/cadenway-realtime-gateway#37), so it turns both on. `compose.local.yaml` gives
-`nats-streams` the durable in `REALTIME_LOCAL_INVALIDATION_DURABLES`, which only the local stack
-sets: the latch then watches 28 subjects before the gateway starts, since the gateway waits for
+(Cadenway/cadenway-realtime-gateway#37), so it turns both on. Unless `compose/.env` sets it,
+`OWNERSHIP_TRANSFERS_ENABLED` follows `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`: turning the
+invalidation off turns the transfers off. `compose.local.yaml` gives `nats-streams` the durable in
+`REALTIME_LOCAL_INVALIDATION_DURABLES`, which only the local stack sets: the latch then watches 28
+subjects before the gateway starts, since the gateway waits for
 `nats-streams`. A gateway checkout or image older than #37 checks the latch exactly and admits no
 socket: pull and rebuild `realtime-gateway`. The latch never drops a subject in place, so turning
 the switches off later leaves it watching the durable, which a covers-mode gateway accepts.
