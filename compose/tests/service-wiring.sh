@@ -114,19 +114,28 @@ printf 'BILLING_USAGE_ENABLED=false\nBILLING_STRIPE_SETTLEMENT_ENABLED=true\n' >
 docker compose --env-file "$MOUNT/coupled.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-coupled.json" 2>/dev/null
 # A compose/.env copied from the previous .env.example, which set the four switches below on with the
-# Stripe settlement off; then the same file upgraded as docs/development.md documents (the seat
-# decreases line deleted), and with the settlement turned on instead.
+# Stripe settlement off; then the same file upgraded as docs/development.md documents (the four
+# lines deleted, whatever their value), and with the settlement turned on instead. Each prerequisite
+# is then turned off in turn, on the previous file and on the upgraded one.
 printf '%s\n' BILLING_NEW_FREE_LIMITS_ENABLED=true BILLING_SEAT_DECREASE_ENABLED=true \
   BILLING_SALES_REQUESTS_ENABLED=true IDENTITY_MEMBER_ACTIVITY_ENABLED=true >"$WORK/previous-lines"
 cat "$WORK/.env" "$WORK/previous-lines" >"$WORK/previous.env"
 docker compose --env-file "$MOUNT/previous.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-previous.json" 2>/dev/null
-grep -v '^BILLING_SEAT_DECREASE_ENABLED=true$' "$WORK/previous.env" >"$WORK/upgraded.env"
+grep -Ev '^(BILLING_NEW_FREE_LIMITS_ENABLED|BILLING_SEAT_DECREASE_ENABLED|BILLING_SALES_REQUESTS_ENABLED|IDENTITY_MEMBER_ACTIVITY_ENABLED)=' \
+  "$WORK/previous.env" >"$WORK/upgraded.env"
 docker compose --env-file "$MOUNT/upgraded.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-upgraded.json" 2>/dev/null
 { cat "$WORK/previous.env"; echo BILLING_STRIPE_SETTLEMENT_ENABLED=true; } >"$WORK/settled.env"
 docker compose --env-file "$MOUNT/settled.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-settled.json" 2>/dev/null
+for file in previous upgraded; do
+  for prerequisite in BILLING_USAGE_ENABLED IDENTITY_ORGANIZATION_DELETION_ENABLED; do
+    { grep -v "^$prerequisite=" "$WORK/$file.env"; echo "$prerequisite=false"; } >"$WORK/$file-no-$prerequisite.env"
+    docker compose --env-file "$MOUNT/$file-no-$prerequisite.env" -f compose.yaml -f compose.local.yaml \
+      --profile full config --format json >"$WORK/config-$file-no-$prerequisite.json" 2>/dev/null
+  done
+done
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -146,6 +155,9 @@ const coupledStack = JSON.parse(readFileSync('/work/config-coupled.json', 'utf8'
 const previousStack = JSON.parse(readFileSync('/work/config-previous.json', 'utf8')).services;
 const upgradedStack = JSON.parse(readFileSync('/work/config-upgraded.json', 'utf8')).services;
 const settledStack = JSON.parse(readFileSync('/work/config-settled.json', 'utf8')).services;
+// The previous and the upgraded files with Billing usage, then the identity deletion, turned off.
+const withoutPrerequisite = (file, prerequisite) =>
+  JSON.parse(readFileSync(`/work/config-${file}-no-${prerequisite}.json`, 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -371,6 +383,24 @@ const pair = (stack) => {
 if (pair(previousStack) !== 'true/false') fail('the previous .env no longer reproduces the seat decreases conflict');
 if (pair(upgradedStack) !== 'false/false') fail('the upgraded previous .env does not leave the seat decreases off');
 if (pair(settledStack) !== 'true/true') fail('the previous .env with the settlement on is not consistent');
+// The previous example also set the other three switches on. Kept as explicit lines, they stay on
+// when a workstation later turns their prerequisite off, and the service refuses to start; deleted
+// as documented, each follows its prerequisite.
+const dependents = [
+  ['BILLING_USAGE_ENABLED', 'billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED'],
+  ['BILLING_USAGE_ENABLED', 'billing-service', 'BILLING_SALES_REQUESTS_ENABLED'],
+  ['IDENTITY_ORGANIZATION_DELETION_ENABLED', 'identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED'],
+];
+for (const [prerequisite, name, variable] of dependents) {
+  const kept = withoutPrerequisite('previous', prerequisite)[name].environment;
+  if (kept[prerequisite] !== 'false' || kept[variable] !== 'true') {
+    fail(`the previous .env no longer reproduces ${variable} on with ${prerequisite} off`);
+  }
+  const followed = withoutPrerequisite('upgraded', prerequisite)[name].environment;
+  if (followed[prerequisite] !== 'false' || followed[variable] !== 'false') {
+    fail(`the upgraded previous .env keeps ${variable} on with ${prerequisite} off`);
+  }
+}
 // The publishers of what notification-service e-mails, and task-service for the automation
 // triggers, start once those consumers are ready: their durables start from new events.
 for (const name of ['identity-service', 'organization-service', 'billing-service', 'task-service']) {

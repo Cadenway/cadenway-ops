@@ -158,22 +158,29 @@ keeps an old `true` line over the fallbacks of `compose.local.yaml`. Upgrade it 
 `docker compose up -d`.
 
 1. Delete the lines below from `compose/.env` when they hold `false` (or set them to `true`, and the
-   address to `sales@cadenway.localhost`; `BILLING_NEW_FREE_LIMITS_ENABLED`,
-   `BILLING_SALES_REQUESTS_ENABLED`, `BILLING_SEAT_DECREASE_ENABLED` and
-   `IDENTITY_MEMBER_ACTIVITY_ENABLED`, which follow a prerequisite, are better deleted).
-2. Delete the `BILLING_SEAT_DECREASE_ENABLED=true` line that the previous `.env.example` set while
-   `BILLING_STRIPE_SETTLEMENT_ENABLED` stayed `false`. An explicit line overrides the fallback, so
-   with it billing-service stops at start-up and restarts in a loop, logging:
+   address to `sales@cadenway.localhost`).
+2. Delete these four lines from `compose/.env`, whatever their value:
+   `BILLING_NEW_FREE_LIMITS_ENABLED`, `BILLING_SALES_REQUESTS_ENABLED`,
+   `BILLING_SEAT_DECREASE_ENABLED` and `IDENTITY_MEMBER_ACTIVITY_ENABLED`. `compose.local.yaml` now
+   derives each from the switch it needs (`BILLING_USAGE_ENABLED` for the first two,
+   `BILLING_STRIPE_SETTLEMENT_ENABLED` for the seat decreases,
+   `IDENTITY_ORGANIZATION_DELETION_ENABLED` for the member activity), but an explicit line
+   overrides that. The previous `.env.example` set all four to `true`, and the service refuses to
+   start while one is on and its prerequisite is off. For the seat decreases that is the case
+   already: the settlement stays `false` without Stripe keys, so billing-service stops at start-up
+   and restarts in a loop, logging:
 
    ```text
    ConfigError: BILLING_SEAT_DECREASE_ENABLED: Stripe settlement is required to schedule seat decreases.
    ```
 
-   Without the line the seat decreases follow the settlement and stay off. To keep them on instead, set
+   For the other three it happens as soon as the workstation turns Billing usage or the identity
+   organization deletion off. Without the lines each switch follows its prerequisite, so the seat
+   decreases stay off until the settlement is on. To have the seat decreases on, set
    `BILLING_STRIPE_SETTLEMENT_ENABLED=true` with the workstation's own Stripe test keys, prices and
-   webhook secrets.
+   webhook secrets, and leave the line out.
 
-The lines of step 1:
+The other lines of step 1:
 
 ```text
 API_CALLS_QUOTA_ENFORCED=false
@@ -184,13 +191,9 @@ AUTOMATION_ORGANIZATION_DELETION_ENABLED=false
 AUTOMATION_RUNS_QUOTA_ENFORCED=false
 BILLING_API_USAGE_METERING_ENABLED=false
 BILLING_AUTOMATION_RUN_METERING_ENABLED=false
-BILLING_NEW_FREE_LIMITS_ENABLED=false
 BILLING_ORGANIZATION_DELETION_ENABLED=false
 BILLING_QUOTA_THRESHOLD_V2_ENABLED=false
-BILLING_SALES_REQUESTS_ENABLED=false
-BILLING_SEAT_DECREASE_ENABLED=false
 DOCUMENT_ORGANIZATION_DELETION_ENABLED=false
-IDENTITY_MEMBER_ACTIVITY_ENABLED=false
 IDENTITY_ORGANIZATION_DELETION_ENABLED=false
 INTEGRATION_ORGANIZATION_DELETION_ENABLED=false
 NOTIFICATION_ORGANIZATION_DELETION_ENABLED=false
