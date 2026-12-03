@@ -35,6 +35,13 @@ x-data: &data
   nats-streams:
     condition: service_healthy
 
+# A service that publishes what notification-service e-mails waits for it: its e-mail durables start
+# from new events, and it is healthy once every durable exists (the readiness of
+# @cadenway/nest-messaging).
+x-notification-ready: &notification-ready
+  notification-service:
+    condition: service_healthy
+
 x-redis: &redis
   redis:
     condition: service_healthy
@@ -45,6 +52,14 @@ x-edge: &edge
   traefik.docker.network: ${COMPOSE_PROJECT_NAME}-edge-local
 
 services:
+  nats-streams:
+    environment:
+      # The ownership transfer invalidation of the realtime gateway, latched before the gateway
+      # starts with REALTIME_OWNERSHIP_TRANSFERS_ENABLED (it waits for this container). Local only:
+      # the gateway built from its sources accepts a latch that watches more durables than it gates,
+      # the released ones do not yet (docs/messaging.md#adding-the-ownership-transfer-invalidation).
+      REALTIME_LOCAL_INVALIDATION_DURABLES: relay-organization-ownership-transferred
+
   traefik:
     # The production Traefik lives in edge.yaml, a project of its own on each host. Locally each
     # stack has its own: plain HTTP on one entry point, no TLS. A second stack on the same machine
@@ -180,14 +195,17 @@ services:
       FEDERATED_LINK_CONTINUATION_URL: ${FEDERATED_LINK_CONTINUATION_URL:-}
       INTERNAL_TOKEN_ISSUER: api-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
-      # The B15 metering of personal API token calls stays off unless compose/.env sets it
+      # The finished features are on locally (docs/development.md#local-feature-switches); a
+      # workstation turns one off in compose/.env. The B15 metering of personal API token calls
       # (docs/service-environment.md#monthly-usage-metering); off, the gateway opens no NATS
       # connection.
-      API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-false}
-      # The monthly API call allowance (429 quota.api-calls-exceeded) stays off unless compose/.env
-      # sets it (docs/service-environment.md#quota-enforcement-and-alerts). It needs the metering
-      # above: the gateway refuses to start with enforcement on and metering off.
-      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-false}
+      API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-true}
+      # The monthly API call allowance (429 quota.api-calls-exceeded,
+      # docs/service-environment.md#quota-enforcement-and-alerts). It needs the metering above: the
+      # gateway refuses to start with enforcement on and metering off, so it follows the metering
+      # switch unless compose/.env sets it. It serves whenever Billing cannot answer, as with the
+      # `core` profile, which does not start billing-service.
+      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-${API_USAGE_METERING_ENABLED:-true}}
       NATS_URL: ${NATS_URL}
       NATS_USER: api-gateway
       NATS_PASSWORD: ${API_GATEWAY_NATS_PASSWORD}
@@ -229,11 +247,14 @@ services:
       REALTIME_GIT_RELAYS_ENABLED: ${REALTIME_GIT_RELAYS_ENABLED:-true}
       REALTIME_PERSONAL_NOTICES_ENABLED: ${REALTIME_PERSONAL_NOTICES_ENABLED:-true}
       REALTIME_STATUS_MESSAGE_RELAYS_ENABLED: ${REALTIME_STATUS_MESSAGE_RELAYS_ENABLED:-true}
-      REALTIME_PAGED_RECIPIENTS_ENABLED: ${REALTIME_PAGED_RECIPIENTS_ENABLED:-false}
-      # The deletion consumers of every service stay off unless compose/.env sets them, consumers
-      # first and ORGANIZATION_DELETION_ENABLED last
-      # (docs/service-environment.md#organization-deletion).
-      REALTIME_ORGANIZATION_DELETION_ENABLED: ${REALTIME_ORGANIZATION_DELETION_ENABLED:-false}
+      # The local stack runs a single gateway replica built from the sources, which answers pages.
+      REALTIME_PAGED_RECIPIENTS_ENABLED: ${REALTIME_PAGED_RECIPIENTS_ENABLED:-true}
+      # The ownership transfer invalidation; nats-streams latches its durable first (above).
+      REALTIME_OWNERSHIP_TRANSFERS_ENABLED: ${REALTIME_OWNERSHIP_TRANSFERS_ENABLED:-true}
+      # The deletion consumers of every service, on with ORGANIZATION_DELETION_ENABLED: each
+      # recovers from organization-service's export the deletions published before its durable
+      # existed (docs/service-environment.md#organization-deletion).
+      REALTIME_ORGANIZATION_DELETION_ENABLED: ${REALTIME_ORGANIZATION_DELETION_ENABLED:-true}
     labels: *edge
     build:
       context: ../../cadenway-realtime-gateway
@@ -252,7 +273,7 @@ services:
     environment:
       MIGRATION_DATABASE_URL: ${IDENTITY_SERVICE_MIGRATION_DATABASE_URL}
       PASSWORD_PEPPER: ${IDENTITY_PASSWORD_PEPPER}
-      AUTHENTICATION_COUNTER_RETENTION_ENABLED: ${IDENTITY_AUTHENTICATION_COUNTER_RETENTION_ENABLED:-false}
+      AUTHENTICATION_COUNTER_RETENTION_ENABLED: ${IDENTITY_AUTHENTICATION_COUNTER_RETENTION_ENABLED:-true}
       NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       # Trust of the billing-service signer, staged before Billing calls Identity for the verified
       # address of a sales request (docs/service-environment.md#billing-rollout).
@@ -263,10 +284,10 @@ services:
       NATS_PASSWORD: ${IDENTITY_NATS_PASSWORD}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
-      IDENTITY_ORGANIZATION_DELETION_ENABLED: ${IDENTITY_ORGANIZATION_DELETION_ENABLED:-false}
-      # Records the member activity of marked introspections (user.activity-recorded.v1); off
-      # unless compose/.env sets it (docs/service-environment.md#member-last-activity).
-      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-false}
+      IDENTITY_ORGANIZATION_DELETION_ENABLED: ${IDENTITY_ORGANIZATION_DELETION_ENABLED:-true}
+      # Records the member activity of marked introspections (user.activity-recorded.v1)
+      # (docs/service-environment.md#member-last-activity).
+      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-true}
       # The OAuth sign-in providers, as in the service's definition; empty, every one stays off
       # (docs/service-environment.md#social-sign-in).
       SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}
@@ -282,7 +303,10 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-identity-service/src
-    depends_on: *data
+    # notification-service creates its e-mail durables from new events only, and is ready once each
+    # exists: an event identity publishes before then would send no e-mail.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   organization-service:
     profiles: [core, full]
@@ -306,19 +330,33 @@ services:
       # Also signs the cursor of the deleted organizations, served whatever the switch below.
       SEARCH_PROJECTION_CURSOR_SECRET: ${ORGANIZATION_SEARCH_PROJECTION_CURSOR_SECRET}
       BILLING_AUTHORITY_CURSOR_SECRET: ${ORGANIZATION_BILLING_AUTHORITY_CURSOR_SECRET}
-      ORGANIZATION_SEAT_QUOTA_ENABLED: ${ORGANIZATION_SEAT_QUOTA_ENABLED:-false}
-      ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: ${ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED:-false}
-      # The audit entries of billing facts stay off unless compose/.env sets them
-      # (docs/service-environment.md#quota-enforcement-and-alerts): plan changes and seat and
-      # storage crossings (v1), then the monthly threshold crossings (quota.threshold-reached.v2).
-      AUDIT_LOG_BILLING_EVENTS_ENABLED: ${AUDIT_LOG_BILLING_EVENTS_ENABLED:-false}
-      AUDIT_LOG_QUOTA_V2_ENABLED: ${AUDIT_LOG_QUOTA_V2_ENABLED:-false}
-      # The last activity of the members (user.activity-recorded.v1) stays off unless compose/.env
-      # sets it (docs/service-environment.md#member-last-activity).
-      ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: ${ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED:-false}
-      # Serves the scheduling of deletions; the last switch to turn on, after the deletion switch of
-      # every consumer (docs/service-environment.md#organization-deletion).
-      ORGANIZATION_DELETION_ENABLED: ${ORGANIZATION_DELETION_ENABLED:-false}
+      # The key of the invitation link tokens, generated by internal-token-keys; empty, the
+      # invitation link routes are not served (docs/service-environment.md#secrets).
+      INVITATION_LINK_SECRET: ${ORGANIZATION_INVITATION_LINK_SECRET:-}
+      # The seat quota, refused by the gateway as 409 organization.seat-quota-exceeded, and the
+      # seat entitlements Billing publishes, whose durable the broker grants.
+      ORGANIZATION_SEAT_QUOTA_ENABLED: ${ORGANIZATION_SEAT_QUOTA_ENABLED:-true}
+      ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED: ${ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED:-true}
+      # The audit entries of billing facts: plan changes and seat and storage crossings (v1), then
+      # the monthly threshold crossings (quota.threshold-reached.v2)
+      # (docs/service-environment.md#quota-enforcement-and-alerts).
+      AUDIT_LOG_BILLING_EVENTS_ENABLED: ${AUDIT_LOG_BILLING_EVENTS_ENABLED:-true}
+      AUDIT_LOG_QUOTA_V2_ENABLED: ${AUDIT_LOG_QUOTA_V2_ENABLED:-true}
+      # The last activity of the members (user.activity-recorded.v1)
+      # (docs/service-environment.md#member-last-activity).
+      ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED: ${ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED:-true}
+      # The replay budget of keyed invitation batches; the gateway relays its 429 since
+      # Cadenway/cadenway-api-gateway#60.
+      INVITATION_BATCH_BUDGET_ENFORCED: ${INVITATION_BATCH_BUDGET_ENFORCED:-true}
+      # The transfer of ownership routes, only while identity-service, task-service and the realtime
+      # gateway consume organization.ownership-transferred.v1: it follows the gateway's switch
+      # unless compose/.env sets it, so turning REALTIME_OWNERSHIP_TRANSFERS_ENABLED off turns the
+      # transfers off too (docs/service-environment.md#ownership-transfers).
+      OWNERSHIP_TRANSFERS_ENABLED: ${OWNERSHIP_TRANSFERS_ENABLED:-${REALTIME_OWNERSHIP_TRANSFERS_ENABLED:-true}}
+      # Serves the scheduling of deletions, after the deletion switch of every consumer on a host;
+      # a fresh local stack starts them together, since scheduling waits for an owner and each
+      # consumer recovers missed deletions (docs/service-environment.md#organization-deletion).
+      ORGANIZATION_DELETION_ENABLED: ${ORGANIZATION_DELETION_ENABLED:-true}
       INTERNAL_TOKEN_AUDIENCE: organization-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
@@ -331,7 +369,9 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-organization-service/src
-    depends_on: *data
+    # As identity-service: the invitation e-mails start from new events.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   billing-service:
     profiles: [full]
@@ -348,22 +388,22 @@ services:
       # key once AUTOMATION_RUNS_QUOTA_ENFORCED is on.
       AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
-      # The B14 switches stay off unless compose/.env sets them; each has a prerequisite in
-      # docs/service-environment.md#billing-rollout. Stripe runs in test mode on a workstation.
-      BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-false}
-      BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-false}
-      BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-false}
-      # The B15 monthly counters stay off unless compose/.env sets them
-      # (docs/service-environment.md#monthly-usage-metering).
-      BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-false}
-      BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-false}
-      # The monthly 80 % crossings (quota.threshold-reached.v2) stay off unless compose/.env sets
-      # it, after the notification and organization consumers
-      # (docs/service-environment.md#quota-enforcement-and-alerts).
-      BILLING_QUOTA_THRESHOLD_V2_ENABLED: ${BILLING_QUOTA_THRESHOLD_V2_ENABLED:-false}
+      # The B14 switches (docs/service-environment.md#billing-rollout). The sales requests go to
+      # SALES_CONTACT_EMAIL, in Mailpit. Stripe runs in test mode on a workstation, and its
+      # switches stay off until compose/.env holds the workstation's own Stripe test keys.
+      BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-true}
+      BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-true}
+      BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-true}
+      # The B15 monthly counters (docs/service-environment.md#monthly-usage-metering).
+      BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-true}
+      BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-true}
+      # The monthly 80 % crossings (quota.threshold-reached.v2), after the notification and
+      # organization consumers on a host; a fresh local stack starts them together, since a
+      # crossing needs usage first (docs/service-environment.md#quota-enforcement-and-alerts).
+      BILLING_QUOTA_THRESHOLD_V2_ENABLED: ${BILLING_QUOTA_THRESHOLD_V2_ENABLED:-true}
       # Cancels the Stripe subscription (test mode here) and erases a deleted organization
       # (docs/service-environment.md#organization-deletion).
-      BILLING_ORGANIZATION_DELETION_ENABLED: ${BILLING_ORGANIZATION_DELETION_ENABLED:-false}
+      BILLING_ORGANIZATION_DELETION_ENABLED: ${BILLING_ORGANIZATION_DELETION_ENABLED:-true}
       BILLING_STRIPE_WEBHOOK_MODE: ${BILLING_STRIPE_WEBHOOK_MODE:-test}
       BILLING_STRIPE_WEBHOOK_SECRETS: ${BILLING_STRIPE_WEBHOOK_SECRETS:-}
       BILLING_STRIPE_SETTLEMENT_ENABLED: ${BILLING_STRIPE_SETTLEMENT_ENABLED:-false}
@@ -392,7 +432,10 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-billing-service/src
-    depends_on: *data
+    # The alerts of the quota crossings start from new events: Billing publishes after their
+    # durables exist.
+    depends_on:
+      <<: [*data, *notification-ready]
 
   task-service:
     profiles: [core, full]
@@ -407,11 +450,12 @@ services:
       NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       SEARCH_PROJECTION_CURSOR_SECRET: ${TASK_SEARCH_PROJECTION_CURSOR_SECRET}
       TRASH_WRITES_ENABLED: ${TASK_SERVICE_TRASH_WRITES_ENABLED:-true}
-      TASK_ORGANIZATION_DELETION_ENABLED: ${TASK_ORGANIZATION_DELETION_ENABLED:-false}
-      # The onboarding import stays off unless compose/.env sets it, after STORAGE_IMPORTS_ENABLED
-      # (docs/service-environment.md#onboarding-import). Its jobs read and delete the uploaded file
-      # at storage-service, signed with the key above: the `full` profile, which starts storage.
-      TASK_IMPORTS_ENABLED: ${TASK_IMPORTS_ENABLED:-false}
+      TASK_ORGANIZATION_DELETION_ENABLED: ${TASK_ORGANIZATION_DELETION_ENABLED:-true}
+      # The onboarding import, with STORAGE_IMPORTS_ENABLED
+      # (docs/service-environment.md#onboarding-import).
+      # Its jobs read and delete the uploaded file at storage-service, signed with the key above:
+      # the `full` profile, which starts storage.
+      TASK_IMPORTS_ENABLED: ${TASK_IMPORTS_ENABLED:-true}
       STORAGE_SERVICE_URL: ${STORAGE_SERVICE_URL}
       NATS_USER: task
       NATS_PASSWORD: ${TASK_NATS_PASSWORD}
@@ -428,7 +472,13 @@ services:
       watch:
         - action: rebuild
           path: ../../cadenway-task-service/src
-    depends_on: *data
+    # The inbox e-mails and the automation triggers start from new events: task-service publishes
+    # after their durables exist. automation-service runs with the `full` profile only.
+    depends_on:
+      <<: [*data, *notification-ready]
+      automation-service:
+        condition: service_healthy
+        required: false
 
   document-service:
     profiles: [full]
@@ -441,7 +491,7 @@ services:
       SEARCH_PROJECTION_CURSOR_SECRET: ${DOCUMENT_SEARCH_PROJECTION_CURSOR_SECRET}
       # As DOCUMENT_ORGANIZATION_SERVICE_URL on a host: the deleted organizations it recovers.
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
-      DOCUMENT_ORGANIZATION_DELETION_ENABLED: ${DOCUMENT_ORGANIZATION_DELETION_ENABLED:-false}
+      DOCUMENT_ORGANIZATION_DELETION_ENABLED: ${DOCUMENT_ORGANIZATION_DELETION_ENABLED:-true}
       NATS_USER: document
       NATS_PASSWORD: ${DOCUMENT_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: document-service
@@ -464,25 +514,25 @@ services:
       BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       SEARCH_PROJECTION_CURSOR_SECRET: ${STORAGE_SEARCH_PROJECTION_CURSOR_SECRET}
       BILLING_PROJECTION_CURSOR_SECRET: ${STORAGE_BILLING_PROJECTION_CURSOR_SECRET}
-      STORAGE_BYTE_QUOTA_ENABLED: ${STORAGE_BYTE_QUOTA_ENABLED:-false}
-      STORAGE_BILLING_ENTITLEMENTS_ENABLED: ${STORAGE_BILLING_ENTITLEMENTS_ENABLED:-false}
-      # The signed entitlement reconciliation with Billing stays off unless compose/.env sets it
-      # (docs/service-environment.md#billing-rollout); Billing trusts this key as storage-service.
-      STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED: ${STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED:-false}
+      STORAGE_BYTE_QUOTA_ENABLED: ${STORAGE_BYTE_QUOTA_ENABLED:-true}
+      STORAGE_BILLING_ENTITLEMENTS_ENABLED: ${STORAGE_BILLING_ENTITLEMENTS_ENABLED:-true}
+      # The signed entitlement reconciliation with Billing, which trusts this key as storage-service
+      # (docs/service-environment.md#billing-rollout).
+      STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED: ${STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED:-true}
       BILLING_SERVICE_URL: ${BILLING_SERVICE_URL}
       STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       # As STORAGE_ORGANIZATION_SERVICE_URL on a host. The erasure lists and deletes by prefix with
       # the default key of the Garage bucket, the setup storage-service's own erasure tests run
       # against: no extra grant locally.
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
-      STORAGE_ORGANIZATION_DELETION_ENABLED: ${STORAGE_ORGANIZATION_DELETION_ENABLED:-false}
+      STORAGE_ORGANIZATION_DELETION_ENABLED: ${STORAGE_ORGANIZATION_DELETION_ENABLED:-true}
       # Serves the import sources (signed transfer for the gateway, read and deletion for
-      # task-service); off unless compose/.env sets it, before TASK_IMPORTS_ENABLED
-      # (docs/service-environment.md#onboarding-import). On, its start-up requires the trust of the
+      # task-service), with TASK_IMPORTS_ENABLED (docs/service-environment.md#onboarding-import).
+      # On, its start-up requires the trust of the
       # task-service issuer, given through the separate public-key variable as in the service's
       # definition. The default key of the Garage bucket already reads, writes, lists and deletes
       # under import-sources/, and Garage keeps no versions: no extra grant locally.
-      STORAGE_IMPORTS_ENABLED: ${STORAGE_IMPORTS_ENABLED:-false}
+      STORAGE_IMPORTS_ENABLED: ${STORAGE_IMPORTS_ENABLED:-true}
       TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}
       STORAGE_UPLOAD_TRANSFER_MODE: presigned-post
       STORAGE_UPLOAD_RECEIPT_KEYS: ${STORAGE_UPLOAD_RECEIPT_KEYS}
@@ -519,12 +569,12 @@ services:
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       INTERNAL_TOKEN_PRIVATE_JWK: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       SITE_CONTACT_SUPPORT_ADDRESS: ${SITE_CONTACT_SUPPORT_ADDRESS:-}
-      # Empty: the sales request consumer does not start.
-      SALES_CONTACT_EMAIL: ${SALES_CONTACT_EMAIL:-}
-      # The alerts of the monthly allowances (quota.threshold-reached.v2) stay off unless
-      # compose/.env sets it (docs/service-environment.md#quota-enforcement-and-alerts).
-      QUOTA_ALERTS_V2_ENABLED: ${NOTIFICATION_QUOTA_ALERTS_V2_ENABLED:-false}
-      NOTIFICATION_ORGANIZATION_DELETION_ENABLED: ${NOTIFICATION_ORGANIZATION_DELETION_ENABLED:-false}
+      # The sales mailbox, in Mailpit; empty, the sales request consumer does not start.
+      SALES_CONTACT_EMAIL: ${SALES_CONTACT_EMAIL-sales@cadenway.localhost}
+      # The alerts of the monthly allowances (quota.threshold-reached.v2)
+      # (docs/service-environment.md#quota-enforcement-and-alerts).
+      QUOTA_ALERTS_V2_ENABLED: ${NOTIFICATION_QUOTA_ALERTS_V2_ENABLED:-true}
+      NOTIFICATION_ORGANIZATION_DELETION_ENABLED: ${NOTIFICATION_ORGANIZATION_DELETION_ENABLED:-true}
       # The security e-mails of a sign-in provider linked or unlinked: the broker grants their two
       # durables, so the local stack starts them; a checkout without the switch ignores it
       # (docs/service-environment.md#linked-sign-in-providers).
@@ -559,8 +609,8 @@ services:
     profiles: [full]
     environment:
       MIGRATION_DATABASE_URL: ${AUTOMATION_SERVICE_MIGRATION_DATABASE_URL}
-      AUTOMATION_TASK_TRIGGERS_ENABLED: ${AUTOMATION_TASK_TRIGGERS_ENABLED:-false}
-      AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED: ${AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED:-false}
+      AUTOMATION_TASK_TRIGGERS_ENABLED: ${AUTOMATION_TASK_TRIGGERS_ENABLED:-true}
+      AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED: ${AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED:-true}
       AUTOMATION_CURSOR_SIGNING_KEY: ${AUTOMATION_CURSOR_SIGNING_KEY}
       NATS_USER: automation
       NATS_PASSWORD: ${AUTOMATION_NATS_PASSWORD}
@@ -571,14 +621,14 @@ services:
       INTERNAL_TOKEN_PRIVATE_JWK: ${AUTOMATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       NOTIFICATION_SERVICE_URL: ${NOTIFICATION_SERVICE_URL}
-      # The monthly run allowance stays unenforced unless compose/.env sets it
-      # (docs/service-environment.md#quota-enforcement-and-alerts); billing-service trusts this
-      # service's key, and executions run whenever Billing cannot answer.
-      AUTOMATION_RUNS_QUOTA_ENFORCED: ${AUTOMATION_RUNS_QUOTA_ENFORCED:-false}
+      # The monthly run allowance (docs/service-environment.md#quota-enforcement-and-alerts);
+      # billing-service trusts this service's key, and executions run whenever Billing cannot
+      # answer.
+      AUTOMATION_RUNS_QUOTA_ENFORCED: ${AUTOMATION_RUNS_QUOTA_ENFORCED:-true}
       BILLING_SERVICE_URL: ${BILLING_SERVICE_URL}
       # As AUTOMATION_ORGANIZATION_SERVICE_URL on a host: the deleted organizations it recovers.
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
-      AUTOMATION_ORGANIZATION_DELETION_ENABLED: ${AUTOMATION_ORGANIZATION_DELETION_ENABLED:-false}
+      AUTOMATION_ORGANIZATION_DELETION_ENABLED: ${AUTOMATION_ORGANIZATION_DELETION_ENABLED:-true}
     build:
       context: ../../cadenway-automation-service
       secrets: [npmrc]
@@ -593,8 +643,8 @@ services:
     environment:
       MIGRATION_DATABASE_URL: ${INTEGRATION_SERVICE_MIGRATION_DATABASE_URL}
       GIT_WEBHOOK_RECEIVERS: ${GIT_WEBHOOK_RECEIVERS:-[]}
-      GIT_LINK_EVENTS_ENABLED: ${GIT_LINK_EVENTS_ENABLED:-false}
-      GIT_LINK_PURGE_ENABLED: ${GIT_LINK_PURGE_ENABLED:-false}
+      GIT_LINK_EVENTS_ENABLED: ${GIT_LINK_EVENTS_ENABLED:-true}
+      GIT_LINK_PURGE_ENABLED: ${GIT_LINK_PURGE_ENABLED:-true}
       NATS_USER: integration
       NATS_PASSWORD: ${INTEGRATION_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: integration-service
@@ -604,7 +654,7 @@ services:
       INTERNAL_TOKEN_PRIVATE_JWK: ${INTEGRATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK}
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
-      INTEGRATION_ORGANIZATION_DELETION_ENABLED: ${INTEGRATION_ORGANIZATION_DELETION_ENABLED:-false}
+      INTEGRATION_ORGANIZATION_DELETION_ENABLED: ${INTEGRATION_ORGANIZATION_DELETION_ENABLED:-true}
     build:
       context: ../../cadenway-integration-service
       secrets: [npmrc]
@@ -624,7 +674,7 @@ services:
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       DOCUMENT_SERVICE_URL: ${DOCUMENT_SERVICE_URL}
       STORAGE_SERVICE_URL: ${STORAGE_SERVICE_URL}
-      SEARCH_ORGANIZATION_DELETION_ENABLED: ${SEARCH_ORGANIZATION_DELETION_ENABLED:-false}
+      SEARCH_ORGANIZATION_DELETION_ENABLED: ${SEARCH_ORGANIZATION_DELETION_ENABLED:-true}
       NATS_USER: search
       NATS_PASSWORD: ${SEARCH_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: search-service

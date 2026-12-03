@@ -88,6 +88,104 @@ Garage, the local object store: its S3 API answers on `http://s3.cadenway.localh
 placeholder key and bucket of `compose/.env.example`. Terraform applies through GitHub Actions.
 The Terraform and Ansible credentials are managed outside this repository.
 
+## Local feature switches
+
+The local stack turns on every finished feature whose prerequisites it provides, so each can be
+tried on a workstation; staging and production keep their own switches in `secrets.sops.env`
+([environment of the backends](service-environment.md)). `compose.local.yaml` defaults each switch
+to the value below and `compose/.env.example` sets it; a line in `compose/.env` overrides both.
+Two switches follow the one they need unless `compose/.env` sets them, and `.env.example` leaves
+them out: `OWNERSHIP_TRANSFERS_ENABLED` follows `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`, so turning
+the realtime invalidation off turns the transfers off, and `API_CALLS_QUOTA_ENFORCED` follows
+`API_USAGE_METERING_ENABLED`, without which the gateway refuses to start.
+`AUTOMATION_RUNS_QUOTA_ENFORCED` stays independent: automation-service runs its executions whenever
+Billing cannot answer, a metering switch off included. The features of a service outside `core`
+need the `full` profile.
+
+A fresh stack starts the switches together, in an order that loses no event:
+
+- A consumer that starts from new events comes up before its publisher. notification-service creates
+  its e-mail durables that way (security, sign-in provider, invitation, inbox and quota alert
+  e-mails) and is healthy once each exists, so identity-service, organization-service, task-service
+  and billing-service wait for it (`depends_on`, `service_healthy`). task-service also waits for
+  automation-service, whose trigger durables start from new events, when the `full` profile runs it.
+- The other consumers start from what `EVENTS` still holds (member activity, the audit entries, the
+  usage counters, the ownership transfer projections and relay) or recover what they missed from
+  organization-service's export (the organization deletion), so their order does not matter. The
+  realtime notices that start from new events go to connected sockets only, and none exists before
+  the gateway runs.
+- The realtime gateway waits for `nats-streams`, which latches the ownership transfer invalidation
+  first.
+
+| Switch (in `compose/.env`)                                                                                                                                                                                   | Service                                                      | Local default                      | Prerequisite the stack provides                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REALTIME_GIT_RELAYS_ENABLED`, `REALTIME_PERSONAL_NOTICES_ENABLED`, `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED`                                                                                                 | realtime-gateway                                             | `true`                             | The relay durables, granted ([realtime relays](service-environment.md#realtime-relays))                                                        |
+| `REALTIME_PAGED_RECIPIENTS_ENABLED`                                                                                                                                                                          | realtime-gateway                                             | `true`                             | A single replica built from the sources                                                                                                        |
+| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`, `OWNERSHIP_TRANSFERS_ENABLED`                                                                                                                                        | realtime-gateway, organization-service                       | `true`                             | The invalidation durable, granted and latched by `nats-streams` ([ownership transfers](service-environment.md#ownership-transfers))            |
+| `IDENTITY_AUTHENTICATION_COUNTER_RETENTION_ENABLED`                                                                                                                                                          | identity-service                                             | `true`                             | A single identity-service built from the sources                                                                                               |
+| `ORGANIZATION_SEAT_QUOTA_ENABLED`, `ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED`                                                                                                                            | organization-service                                         | `true`                             | The gateway's quota refusals and the seat entitlement durable, granted                                                                         |
+| `INVITATION_BATCH_BUDGET_ENFORCED`                                                                                                                                                                           | organization-service                                         | `true`                             | A gateway that relays `429 invitation.keyed-batch-limit-reached` (Cadenway/cadenway-api-gateway#60)                                            |
+| `STORAGE_BYTE_QUOTA_ENABLED`, `STORAGE_BILLING_ENTITLEMENTS_ENABLED`                                                                                                                                         | storage-service                                              | `true`                             | The gateway's quota refusals and the storage entitlement durable, granted                                                                      |
+| `BILLING_NEW_FREE_LIMITS_ENABLED`, `BILLING_SEAT_DECREASE_ENABLED`, `BILLING_SALES_REQUESTS_ENABLED`, `STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED`, `SALES_CONTACT_EMAIL`                                    | billing-service, storage-service, notification-service       | `true`, `sales@cadenway.localhost` | The billing and storage keys, the sales durable, Mailpit ([billing rollout](service-environment.md#billing-rollout))                           |
+| `API_USAGE_METERING_ENABLED`, `BILLING_API_USAGE_METERING_ENABLED`, `BILLING_AUTOMATION_RUN_METERING_ENABLED`                                                                                                | api-gateway, billing-service                                 | `true`                             | The counter durables and the gateway's publication, granted ([usage metering](service-environment.md#monthly-usage-metering))                  |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`, `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`, `AUDIT_LOG_BILLING_EVENTS_ENABLED`, `AUDIT_LOG_QUOTA_V2_ENABLED`, `API_CALLS_QUOTA_ENFORCED`, `AUTOMATION_RUNS_QUOTA_ENFORCED` | billing, notification, organization, api-gateway, automation | `true`                             | The alert and audit durables, Billing's trust of the automation key ([quota enforcement](service-environment.md#quota-enforcement-and-alerts)) |
+| The eleven `…_ORGANIZATION_DELETION_ENABLED` and `ORGANIZATION_DELETION_ENABLED`                                                                                                                             | the ten consumers, organization-service                      | `true`                             | The 28 durables, the keys and the cursor secret, Garage ([organization deletion](service-environment.md#organization-deletion))                |
+| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED`, `IDENTITY_MEMBER_ACTIVITY_ENABLED`                                                                                                                            | organization-service, identity-service                       | `true`                             | The activity durable, granted ([member last activity](service-environment.md#member-last-activity))                                            |
+| `STORAGE_IMPORTS_ENABLED`, `TASK_IMPORTS_ENABLED`                                                                                                                                                            | storage-service, task-service                                | `true`                             | The task-service key, Garage ([onboarding import](service-environment.md#onboarding-import))                                                   |
+| `NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED`                                                                                                                                                               | notification-service                                         | `true`                             | The two e-mail durables, granted ([linked sign-in providers](service-environment.md#linked-sign-in-providers))                                 |
+| `AUTOMATION_TASK_TRIGGERS_ENABLED`, `AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED`                                                                                                                    | automation-service                                           | `true`                             | The trigger durables, granted, and the trust of the automation key by task-service and notification-service                                    |
+| `GIT_LINK_EVENTS_ENABLED`, `GIT_LINK_PURGE_ENABLED`                                                                                                                                                          | integration-service                                          | `true`                             | The purge durable, granted; no Git delivery is accepted while `GIT_WEBHOOK_RECEIVERS` stays empty                                              |
+| `TASK_SERVICE_TRASH_WRITES_ENABLED`                                                                                                                                                                          | task-service                                                 | `true`                             | Its migrations                                                                                                                                 |
+| `BILLING_STRIPE_SETTLEMENT_ENABLED`, `BILLING_STRIPE_FREE_RETURN_ENABLED`, `BILLING_STRIPE_WEBHOOK_INBOX_ENABLED`                                                                                            | billing-service                                              | `false`                            | Not provided: the workstation's own Stripe test keys, prices and webhook secrets                                                               |
+| `SOCIAL_SIGN_IN_CONFIG`                                                                                                                                                                                      | identity-service                                             | empty                              | Not provided: the workstation's own OAuth app and state keys ([social sign-in](service-environment.md#social-sign-in))                         |
+
+The keys and secrets these features need come from `internal-token-keys`, which adds the missing
+ones to `compose/.env` and keeps every value already there, without printing any: run
+`docker compose run --rm internal-token-keys` after pulling, for example to add
+`ORGANIZATION_INVITATION_LINK_SECRET`, without which the invitation link of the member list cannot
+load. The ownership transfer invalidation also needs a `realtime-gateway` built from sources that
+check the latch in covers mode (Cadenway/cadenway-realtime-gateway#37): pull and rebuild it, or no
+socket is admitted.
+
+A `compose/.env` copied from an earlier `.env.example` keeps a feature off with its old line. Delete
+these lines from it (or set them to `true`, and the address to `sales@cadenway.localhost`), then
+`docker compose up -d`:
+
+```text
+API_CALLS_QUOTA_ENFORCED=false
+API_USAGE_METERING_ENABLED=false
+AUDIT_LOG_BILLING_EVENTS_ENABLED=false
+AUDIT_LOG_QUOTA_V2_ENABLED=false
+AUTOMATION_ORGANIZATION_DELETION_ENABLED=false
+AUTOMATION_RUNS_QUOTA_ENFORCED=false
+BILLING_API_USAGE_METERING_ENABLED=false
+BILLING_AUTOMATION_RUN_METERING_ENABLED=false
+BILLING_NEW_FREE_LIMITS_ENABLED=false
+BILLING_ORGANIZATION_DELETION_ENABLED=false
+BILLING_QUOTA_THRESHOLD_V2_ENABLED=false
+BILLING_SALES_REQUESTS_ENABLED=false
+BILLING_SEAT_DECREASE_ENABLED=false
+DOCUMENT_ORGANIZATION_DELETION_ENABLED=false
+IDENTITY_MEMBER_ACTIVITY_ENABLED=false
+IDENTITY_ORGANIZATION_DELETION_ENABLED=false
+INTEGRATION_ORGANIZATION_DELETION_ENABLED=false
+NOTIFICATION_ORGANIZATION_DELETION_ENABLED=false
+NOTIFICATION_QUOTA_ALERTS_V2_ENABLED=false
+ORGANIZATION_DELETION_ENABLED=false
+ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED=false
+REALTIME_ORGANIZATION_DELETION_ENABLED=false
+SALES_CONTACT_EMAIL=
+SEARCH_ORGANIZATION_DELETION_ENABLED=false
+STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED=false
+STORAGE_IMPORTS_ENABLED=false
+STORAGE_ORGANIZATION_DELETION_ENABLED=false
+TASK_IMPORTS_ENABLED=false
+TASK_ORGANIZATION_DELETION_ENABLED=false
+```
+
+To turn a feature off, set its switch to `false` in `compose/.env`; for the organization deletion,
+`ORGANIZATION_DELETION_ENABLED` first.
+
 ## Minimum checks by change
 
 Use the [checks by change in AGENTS.md](../AGENTS.md#commands-and-quality-gates) to select and report the smallest applicable verification.
