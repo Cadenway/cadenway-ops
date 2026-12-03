@@ -734,7 +734,7 @@ the corresponding proof until the service release and latch declaration agree.
 
 `realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37) is
 granted, but not latched yet. The gateway counts it among its invalidation durables only while
-`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is on, which no environment does
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` is on, which no hosted environment does
 ([relay switches](service-environment.md#realtime-relays)). Adding it under the exact check above
 would be the cutover just described. It waits instead for the gateway to check its latch in the
 covers mode of `@cadenway/nest-messaging`, where the latch may watch more durables than those that
@@ -745,7 +745,13 @@ gate admission. Then, in this order:
    with `ENSURE_STREAMS_SHA256`, once every environment runs a gateway release that uses covers
    mode. The latch then watches 28 subjects; a gateway with the switch off still admits sockets.
 2. Then set `REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true` in each environment's `secrets.sops.env`,
-   and in `compose/compose.local.yaml`, before organization-service accepts transfers of ownership.
+   before organization-service accepts transfers of ownership.
+
+The local stack already runs both steps: its gateway is built from sources that have the covers
+mode, so `compose/compose.local.yaml` adds the durable to the latch through
+`REALTIME_LOCAL_INVALIDATION_DURABLES` of `nats-streams`, which no host sets, and turns the switch
+on ([ownership transfers](service-environment.md#ownership-transfers)). Step 1 then moves the durable
+into `REALTIME_INVALIDATION_DURABLES` and drops it from that variable.
 
 The reverse order would make a gateway with the switch on refuse every socket, since its latch
 would not watch the durable.

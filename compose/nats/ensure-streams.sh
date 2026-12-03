@@ -31,6 +31,11 @@ readonly REALTIME_INVALIDATION_DURABLES='relay-session-revoked relay-session-org
   relay-member-removed relay-member-role-changed relay-space-updated relay-space-access-changed
   relay-space-access-republished relay-space-deleted relay-list-access-changed relay-list-deleted
   relay-task-trashed relay-task-purged relay-task-updated'
+# More invalidation durables, set by compose.local.yaml only: the local stack builds the gateway
+# from its current sources, whose latch check accepts a latch that watches more durables than it
+# gates (covers mode), so it can latch a durable the released gateways do not accept yet
+# (docs/messaging.md#adding-the-ownership-transfer-invalidation). Unset on a host.
+readonly REALTIME_LOCAL_INVALIDATION_DURABLES="${REALTIME_LOCAL_INVALIDATION_DURABLES:-}"
 
 # searchSourceHandlerNames in cadenway-search-service's search-source-events.handler.ts. Changes
 # require the same coordinated cutover as the consumer grants and the realtime latch subjects.
@@ -202,7 +207,7 @@ ensure_streams() {
     ensure_stream EVENTS_DLQ 'dlq.>' 30d 256MiB \
       'Messages a consumer gave up on, copied by the dead-letter worker.' &&
     ensure_latch REALTIME_AUTHORIZATION_ADVISORIES realtime-gateway \
-      "$REALTIME_INVALIDATION_DURABLES" \
+      "$REALTIME_INVALIDATION_DURABLES $REALTIME_LOCAL_INVALIDATION_DURABLES" \
       'Last authorization invalidation realtime-gateway gave up on; purged by an operator.' \
       'io.cadenway.realtime.latch-recreated' \
       'The latch was missing while the realtime gateway consumed; reconcile, then purge.' &&

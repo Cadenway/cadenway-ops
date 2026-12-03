@@ -199,7 +199,7 @@ other relays, each once the broker grants their durables, which it does in every
 
 | Variable                                 | Starts                                                                                          | Definition default | Locally | Hosted                        |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------ | ------- | ----------------------------- |
-| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`   | the ownership transfer invalidation (`organization.ownership-transferred`), which gates sockets | `false`            | unset   | not yet (see below)           |
+| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED`   | the ownership transfer invalidation (`organization.ownership-transferred`), which gates sockets | `false`            | `true`  | not yet (see below)           |
 | `REALTIME_GIT_RELAYS_ENABLED`            | the seven Git branch, pull request, link update and checks relays (`git.links-changed`)         | `false`            | `true`  | optional                      |
 | `REALTIME_PERSONAL_NOTICES_ENABLED`      | the inbox and reminder notices (`notification.created`, `reminder.due`)                         | `false`            | `true`  | optional                      |
 | `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` | the status message notices (`user.status-message-changed`, `member.status-message-changed`)     | `false`            | `true`  | optional, once its needs hold |
@@ -211,15 +211,17 @@ release that has the relay runs there, add `<VARIABLE>=true` to its `secrets.sop
 recreates the gateway with it. Remove the line, or set `false`, to stop an optional relay: its
 durable stays on the broker until an operator removes it.
 
-`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` stays off everywhere for now, locally included. Its durable,
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED` stays off in staging and production for now. Its durable,
 `realtime-gateway__relay-organization-ownership-transferred` (cadenway-realtime-gateway#37), is an
 authorization invalidation: while the switch is on, the gateway admits sockets only if
-`REALTIME_AUTHORIZATION_ADVISORIES` watches it, and `compose/nats/ensure-streams.sh` does not list it
-yet. The broker already grants the durable; enabling it is a
-[later step](messaging.md#adding-the-ownership-transfer-invalidation) taken once the gateway checks
-its latch in the covers mode of `@cadenway/nest-messaging`: the latch subjects first, then this
-switch in each environment's `secrets.sops.env`. It must be on wherever organization-service accepts
-transfers of ownership, which it does not yet.
+`REALTIME_AUTHORIZATION_ADVISORIES` watches it, and the hosted list of
+`compose/nats/ensure-streams.sh` does not name it yet. The broker already grants the durable;
+enabling it on a host is a [later step](messaging.md#adding-the-ownership-transfer-invalidation),
+taken once every environment runs a gateway release that checks its latch in the covers mode of
+`@cadenway/nest-messaging` (cadenway-realtime-gateway#37, after 0.3.0): the latch subjects first,
+then this switch in each environment's `secrets.sops.env`. It must be on wherever
+organization-service accepts transfers of ownership ([ownership transfers](#ownership-transfers)).
+The local stack, whose gateway is built from its sources, already does both.
 
 `REALTIME_STATUS_MESSAGE_RELAYS_ENABLED` starts the status message relay of the gateway, whose
 durable starts at new facts. Enable it in an environment only once every gateway replica there runs
@@ -240,7 +242,8 @@ docker compose exec nats-streams nats consumer add EVENTS realtime-gateway__<han
 ```
 
 `REALTIME_PAGED_RECIPIENTS_ENABLED` is a rollout switch of the gateway, not a relay: it is enabled
-only once every replica answers the paged recipient protocol, and keeps its default here.
+only once every replica answers the paged recipient protocol, and keeps its default on a host. The
+local stack runs one replica built from the sources, so it turns it on.
 
 `compose/compose.local.yaml` repeats these entries for the local stack, which runs the definitions
 of the last release with images built from the sources: keep the two in step. It also gives each
@@ -347,10 +350,11 @@ roll organization-service or storage-service back below the releases that accept
 5 GB Free snapshot. The other switches are turned off by removing their line or setting `false`;
 a consumer left without its switch keeps its durable on the broker until an operator removes it.
 
-`compose/compose.local.yaml` gives the local stack the same switches, off, Stripe in test mode,
-billing's key trusted by identity-service, storage's key trusted by billing-service, and the
-Identity address of billing-service and the Billing address of storage-service;
-`compose/.env.example` lists them for a workstation that turns one on.
+`compose/compose.local.yaml` gives the local stack the same switches, on, billing's key trusted by
+identity-service, storage's key trusted by billing-service, the Identity address of billing-service,
+the Billing address of storage-service and the sales mailbox `sales@cadenway.localhost`, in Mailpit.
+Stripe's switches stay off, in test mode, until a workstation adds its own Stripe test keys.
+`compose/.env.example` lists them ([local feature switches](development.md#local-feature-switches)).
 
 ### Monthly usage metering
 
@@ -364,9 +368,9 @@ Three switches start the step, each declared by its service with a default that 
 
 | Variable                                  | Read by         | Definition default | Locally | Starts                                                                     |
 | ----------------------------------------- | --------------- | ------------------ | ------- | -------------------------------------------------------------------------- |
-| `BILLING_AUTOMATION_RUN_METERING_ENABLED` | billing-service | `false`            | `false` | `billing-service__count-automation-runs`                                   |
-| `BILLING_API_USAGE_METERING_ENABLED`      | billing-service | `false`            | `false` | `billing-service__count-api-usage`                                         |
-| `API_USAGE_METERING_ENABLED`              | api-gateway     | `false`            | `false` | The metering of personal API token calls and the gateway's NATS connection |
+| `BILLING_AUTOMATION_RUN_METERING_ENABLED` | billing-service | `false`            | `true`  | `billing-service__count-automation-runs`                                   |
+| `BILLING_API_USAGE_METERING_ENABLED`      | billing-service | `false`            | `true`  | `billing-service__count-api-usage`                                         |
+| `API_USAGE_METERING_ENABLED`              | api-gateway     | `false`            | `true`  | The metering of personal API token calls and the gateway's NATS connection |
 
 A disabled switch never starts its consumer, and with `API_USAGE_METERING_ENABLED` off the gateway
 opens no NATS connection and ignores its NATS entries. Each environment's `secrets.sops.env`
@@ -385,7 +389,7 @@ The gateway connects to the broker with the same three variables as every backen
 
 The client must use the inbox prefix `_INBOX.api-gateway`, which `@cadenway/nest-messaging` sets
 from the user. `compose/compose.local.yaml` gives the local gateway the three variables and its
-switch, off, and makes it wait for `nats-streams`; `compose/.env.example` lists the three switches.
+switch, on, and makes it wait for `nats-streams`; `compose/.env.example` lists the three switches.
 
 #### Usage metering enable order
 
@@ -430,12 +434,12 @@ Every switch is declared by its service with a default that keeps it off:
 
 | Variable in `secrets.sops.env`                  | Read by                                                | Definition default | Locally | Starts                                                                                                                                                                       |
 | ----------------------------------------------- | ------------------------------------------------------ | ------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`            | billing-service                                        | `false`            | `false` | The monthly crossings and the publication of `quota.threshold-reached.v2`                                                                                                    |
-| `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`          | notification-service, as `QUOTA_ALERTS_V2_ENABLED`     | `false`            | `false` | `notification-service__notify-quota-threshold-v2`, the alerts of the monthly allowances                                                                                      |
-| `AUDIT_LOG_BILLING_EVENTS_ENABLED`              | organization-service                                   | `false`            | `false` | `organization-service__record-subscription-change` and `organization-service__record-quota-threshold`, the audit entries of plan changes and seat and storage crossings (v1) |
-| `AUDIT_LOG_QUOTA_V2_ENABLED`                    | organization-service                                   | `false`            | `false` | `organization-service__record-quota-threshold-v2`, the audit entries of the monthly crossings                                                                                |
-| `API_CALLS_QUOTA_ENFORCED`                      | api-gateway                                            | `false`            | `false` | The monthly API call allowance; requires `API_USAGE_METERING_ENABLED`, or the gateway refuses to start                                                                       |
-| `AUTOMATION_RUNS_QUOTA_ENFORCED`                | automation-service                                     | `false`            | `false` | The monthly run allowance, read at `BILLING_SERVICE_URL`                                                                                                                     |
+| `BILLING_QUOTA_THRESHOLD_V2_ENABLED`            | billing-service                                        | `false`            | `true`  | The monthly crossings and the publication of `quota.threshold-reached.v2`                                                                                                    |
+| `NOTIFICATION_QUOTA_ALERTS_V2_ENABLED`          | notification-service, as `QUOTA_ALERTS_V2_ENABLED`     | `false`            | `true`  | `notification-service__notify-quota-threshold-v2`, the alerts of the monthly allowances                                                                                      |
+| `AUDIT_LOG_BILLING_EVENTS_ENABLED`              | organization-service                                   | `false`            | `true`  | `organization-service__record-subscription-change` and `organization-service__record-quota-threshold`, the audit entries of plan changes and seat and storage crossings (v1) |
+| `AUDIT_LOG_QUOTA_V2_ENABLED`                    | organization-service                                   | `false`            | `true`  | `organization-service__record-quota-threshold-v2`, the audit entries of the monthly crossings                                                                                |
+| `API_CALLS_QUOTA_ENFORCED`                      | api-gateway                                            | `false`            | `true`  | The monthly API call allowance; requires `API_USAGE_METERING_ENABLED`, or the gateway refuses to start                                                                       |
+| `AUTOMATION_RUNS_QUOTA_ENFORCED`                | automation-service                                     | `false`            | `true`  | The monthly run allowance, read at `BILLING_SERVICE_URL`                                                                                                                     |
 | `AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | billing-service, beside its `api-gateway` trusted keys | empty              | set     | Billing's trust of the issuer `automation-service` for `getBillingQuotaStatusInternal`; not a switch, a key                                                                  |
 
 automation-service reaches Billing at `BILLING_SERVICE_URL`, one of the ten `<NAME>_SERVICE_URL`
@@ -446,7 +450,7 @@ which every environment's secrets already hold for task-service and notification
 needs no new key. An environment that lacks the pair gets only the two
 `AUTOMATION_SERVICE_INTERNAL_TOKEN_*` lines of an `internal-token-keys --print` run
 ([keys](#keys-of-staging-and-production)). `compose/compose.local.yaml` gives the local stack the
-six switches, off, Billing's trust of the automation key and Automation's Billing address;
+six switches, on, Billing's trust of the automation key and Automation's Billing address;
 `compose/.env.example` lists the switches.
 
 Enforcement is best effort on lower-bound counts. A count misses the calls and runs whose events
@@ -577,10 +581,12 @@ canonical base64url 32-byte key (`openssl rand 32 | basenc --base64url | tr -d =
 same on every organization-service replica, and replacing it makes the consumers' saved cursors
 fail once (`400`), after which they read the export from its first page again.
 
-`compose/compose.local.yaml` gives the local stack every switch, off, the organization-service
+`compose/compose.local.yaml` gives the local stack every switch, on, the organization-service
 address of document, storage, automation and integration, and organization-service's trust of
-their keys; `compose/.env.example` lists the switches. A workstation turns them on in the same
-order, in `compose/.env`.
+their keys; `compose/.env.example` lists the switches. A fresh local stack starts them together:
+no owner schedules a deletion before the consumers run, and each consumer recovers from the export
+the deletions it missed, the services of the `full` profile included when it starts later. To turn
+them off, set `ORGANIZATION_DELETION_ENABLED=false` first, in `compose/.env`.
 
 #### Object storage permissions of the erasure
 
@@ -718,8 +724,8 @@ is granted here.
 
 | Variable in `secrets.sops.env`                | Read by              | Definition default | Locally | Starts                                                                                    |
 | --------------------------------------------- | -------------------- | ------------------ | ------- | ----------------------------------------------------------------------------------------- |
-| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` | organization-service | `false`            | `false` | `organization-service__project-member-activity`, the last activity consumer               |
-| `IDENTITY_MEMBER_ACTIVITY_ENABLED`            | identity-service     | `false`            | `false` | Recording the windows of marked introspections and publishing `user.activity-recorded.v1` |
+| `ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED` | organization-service | `false`            | `true`  | `organization-service__project-member-activity`, the last activity consumer               |
+| `IDENTITY_MEMBER_ACTIVITY_ENABLED`            | identity-service     | `false`            | `true`  | Recording the windows of marked introspections and publishing `user.activity-recorded.v1` |
 
 Mixed versions break nothing: a gateway without the marker records no activity, an identity-service
 without the release or with its switch off ignores the marker, and an organization-service without
@@ -742,6 +748,38 @@ Each step needs the previous one in the environment, on every replica.
 Rollback: set `IDENTITY_MEMBER_ACTIVITY_ENABLED` to `false` first, so that no window is recorded,
 then the organization switch once the durable has nothing pending. The durable stays on the
 broker until an operator removes it, and the grant stays until no running release uses it.
+
+### Ownership transfers
+
+An owner can transfer the ownership of an organization to a member, who accepts or declines it.
+organization-service serves the routes (`/internal/v1/organization/ownership-transfer` and
+`/internal/v1/users/{userId}/ownership-transfers`) and publishes
+`organization.ownership-transferred.v1` once a transfer is accepted.
+
+| Variable                               | Read by              | Definition default | Locally | Starts                                                                                                                   |
+| -------------------------------------- | -------------------- | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `OWNERSHIP_TRANSFERS_ENABLED`          | organization-service | `false`            | `true`  | The transfer of ownership routes; off, they answer `404`, which the gateway turns into `503 upstream.unavailable`        |
+| `REALTIME_OWNERSHIP_TRANSFERS_ENABLED` | realtime-gateway     | `false`            | `true`  | `realtime-gateway__relay-organization-ownership-transferred`, an authorization invalidation ([relays](#realtime-relays)) |
+
+organization-service turns the routes on only once identity-service, task-service and the realtime
+gateway consume `organization.ownership-transferred.v1` (its `.env.example`). identity-service
+(`identity-service__project-ownership-transferred`) and task-service
+(`task-service__project-ownership-transferred`) do in every release that has the handler, without a
+switch; the broker grants the three durables ([messaging](messaging.md#consumers)). The realtime
+gateway does only with its switch, which needs its latch first.
+
+Staging and production keep both off, absent from `secrets.sops.env`, until every environment runs
+a gateway release with the covers mode of its latch check. Then, in this order:
+[the latch subjects](messaging.md#adding-the-ownership-transfer-invalidation),
+`REALTIME_OWNERSHIP_TRANSFERS_ENABLED=true`, and `OWNERSHIP_TRANSFERS_ENABLED=true`.
+
+The local stack builds the gateway from its sources, which have the covers mode
+(Cadenway/cadenway-realtime-gateway#37), so it turns both on. `compose.local.yaml` gives
+`nats-streams` the durable in `REALTIME_LOCAL_INVALIDATION_DURABLES`, which only the local stack
+sets: the latch then watches 28 subjects before the gateway starts, since the gateway waits for
+`nats-streams`. A gateway checkout or image older than #37 checks the latch exactly and admits no
+socket: pull and rebuild `realtime-gateway`. The latch never drops a subject in place, so turning
+the switches off later leaves it watching the durable, which a covers-mode gateway accepts.
 
 ### Social sign-in
 
@@ -890,8 +928,8 @@ what is left at the latest 48 hours after the transfer expired.
 
 | Variable in `secrets.sops.env`            | Read by         | Definition default | Locally | Starts                                                                                                                      |
 | ----------------------------------------- | --------------- | ------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `STORAGE_IMPORTS_ENABLED`                 | storage-service | `false`            | `false` | The signing, read and deletion of the import sources; off, the three routes answer `503 storage.unavailable`                |
-| `TASK_IMPORTS_ENABLED`                    | task-service    | `false`            | `false` | The import routes; off, they answer `404 http.not-found`, which the gateway turns into `503 upstream.unavailable`           |
+| `STORAGE_IMPORTS_ENABLED`                 | storage-service | `false`            | `true`  | The signing, read and deletion of the import sources; off, the three routes answer `503 storage.unavailable`                |
+| `TASK_IMPORTS_ENABLED`                    | task-service    | `false`            | `true`  | The import routes; off, they answer `404 http.not-found`, which the gateway turns into `503 upstream.unavailable`           |
 | `TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS` | storage-service | empty              | set     | Storage's trust of the issuer `task-service` for the read and deletion; not a switch, a key, required by its switch         |
 | `TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK` | task-service    | empty              | set     | The key task-service signs those calls with, the one of its [organization deletion](#organization-deletion) calls; a secret |
 
@@ -1064,10 +1102,9 @@ Rollback.
   ignores them and stays a rollback target.
 - **api-gateway.** No state: rolling it back removes the public routes.
 
-`compose/compose.local.yaml` gives the local stack both switches, off, storage-service's trust of
+`compose/compose.local.yaml` gives the local stack both switches, on, storage-service's trust of
 the task-service key and task-service's Storage address; `compose/.env.example` lists the switches.
-A workstation turns them on in the same order, in `compose/.env`, with the `full` profile, which
-starts storage-service and Garage.
+The import step needs the `full` profile, which starts storage-service and Garage.
 
 ## Secrets
 
@@ -1093,6 +1130,7 @@ Besides those of the [database](database.md#variables) and of the
 | `NOTIFICATION_ORGANIZATION_SERVICE_URL`, `NOTIFICATION_IDENTITY_SERVICE_URL`, `STORAGE_ORGANIZATION_SERVICE_URL`, `DOCUMENT_ORGANIZATION_SERVICE_URL`, `AUTOMATION_ORGANIZATION_SERVICE_URL`                                                                                                 | the same consumers, at their step of the [enable order](#organization-deletion-enable-order)                                                                                                                         |
 | `TASK_SERVICE_INTERNAL_TOKEN_*`, `DOCUMENT_SERVICE_INTERNAL_TOKEN_*`, `SEARCH_SERVICE_INTERNAL_TOKEN_*`, `NOTIFICATION_SERVICE_INTERNAL_TOKEN_*`                                                                                                                                             | the issuer, and organization-service, which trusts it for the export of the deleted organizations; storage-service also trusts the task-service key for the import sources ([onboarding import](#onboarding-import)) |
 | `STORAGE_IMPORTS_ENABLED`, `TASK_IMPORTS_ENABLED`                                                                                                                                                                                                                                            | storage-service and task-service ([onboarding import](#onboarding-import))                                                                                                                                           |
+| `ORGANIZATION_INVITATION_LINK_SECRET`                                                                                                                                                                                                                                                        | organization-service, as `INVITATION_LINK_SECRET`: the key of the invitation link tokens, a canonical base64url 32-byte key shared by its replicas; empty, the invitation link routes are not served                 |
 | `GIT_WEBHOOK_RECEIVERS`                                                                                                                                                                                                                                                                      | integration-service: the signing secrets of its Git webhook receivers ([deleted organizations](#git-webhook-receivers-of-a-deleted-organization))                                                                    |
 
 The public keys are not secret; they sit with the private ones so that an environment's keys are

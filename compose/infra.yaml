@@ -116,7 +116,7 @@ services:
     entrypoint: ['/bin/sh', '/etc/nats/ensure-streams.sh']
     environment:
       # SHA-256 of nats/ensure-streams.sh, for the same reason as NATS_SERVER_CONF_SHA256.
-      ENSURE_STREAMS_SHA256: a6a585d4497778207105a0f131a58608a2c3d9fc7bccaeabcf0abe32ee3d70dc
+      ENSURE_STREAMS_SHA256: e28c6cede7c8a5fe38d6292ab456746ef77ae027d57e922d2ca7b7bdda1ce457
       NATS_URL: ${NATS_URL}
       NATS_USER: admin
       NATS_PASSWORD: ${NATS_ADMIN_PASSWORD}

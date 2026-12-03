@@ -3,7 +3,8 @@
 // A backend that calls another one signs a short-lived token with its private key; the called
 // service checks it with the public key of that issuer (@cadenway/nest-common, "Internal token").
 // No key is committed: a workstation generates its own, an operator generates those of staging and
-// production. The file mode also appends missing workstation cursor and upload receipt secrets.
+// production. The file mode also appends missing workstation cursor, invitation link and upload
+// receipt secrets, never printing a value.
 //
 //   node generate-keys.mjs <env file>   appends the missing pairs to the file (compose/.env),
 //                                       single-quoted so Compose takes the JSON literally;
@@ -45,6 +46,8 @@ const CURSOR_SECRETS = [
   'STORAGE_SEARCH_PROJECTION_CURSOR_SECRET',
   'STORAGE_BILLING_PROJECTION_CURSOR_SECRET',
   'SEARCH_SERVICE_PALETTE_CURSOR_SECRET',
+  // The key of organization-service's invitation link tokens; empty, its link routes are off.
+  'ORGANIZATION_INVITATION_LINK_SECRET',
 ];
 const LOCAL_SECRETS = [
   ...CURSOR_SECRETS,

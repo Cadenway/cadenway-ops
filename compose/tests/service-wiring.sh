@@ -99,6 +99,11 @@ sed -e 's/^DOMAIN=.*/DOMAIN=example.test/' -e 's/^PUBLIC_SCHEME=.*/PUBLIC_SCHEME
   "$WORK/.env" >"$WORK/domain.env"
 docker compose --env-file "$MOUNT/domain.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-domain.json" 2>/dev/null
+# The same stack from a compose/.env without any feature switch line, as a workstation's file that
+# predates a switch: the defaults of compose.local.yaml apply.
+grep -Ev '^([A-Z0-9_]+_(ENABLED|ENFORCED)|SALES_CONTACT_EMAIL)=' "$WORK/.env" >"$WORK/defaults.env"
+docker compose --env-file "$MOUNT/defaults.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-defaults.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -109,6 +114,8 @@ const { services } = JSON.parse(readFileSync('/work/config.json', 'utf8'));
 const portedStack = JSON.parse(readFileSync('/work/config-port.json', 'utf8')).services;
 // The same stack rendered with DOMAIN=example.test and PUBLIC_SCHEME=https.
 const domainStack = JSON.parse(readFileSync('/work/config-domain.json', 'utf8')).services;
+// The same stack rendered from compose/.env without its feature switch lines.
+const defaultStack = JSON.parse(readFileSync('/work/config-defaults.json', 'utf8')).services;
 const gateway = ['api-gateway'];
 const trusted = {
   'identity-service': ['api-gateway', 'realtime-gateway', 'organization-service'],
@@ -213,59 +220,61 @@ for (const [name, variables] of Object.entries(required)) {
     }
   }
 }
-// The billing rollout switches stay off unless a workstation turns them on, and Stripe stays in
-// test mode (docs/service-environment.md#billing-rollout).
-for (const [name, variable] of [
-  ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED'], ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED'],
-  ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED'], ['storage-service', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED'],
-  ['billing-service', 'BILLING_API_USAGE_METERING_ENABLED'], ['billing-service', 'BILLING_AUTOMATION_RUN_METERING_ENABLED'],
-  ['api-gateway', 'API_USAGE_METERING_ENABLED'],
-  // Quota enforcement and alerts (docs/service-environment.md#quota-enforcement-and-alerts).
-  ['billing-service', 'BILLING_QUOTA_THRESHOLD_V2_ENABLED'], ['notification-service', 'QUOTA_ALERTS_V2_ENABLED'],
-  ['organization-service', 'AUDIT_LOG_BILLING_EVENTS_ENABLED'], ['organization-service', 'AUDIT_LOG_QUOTA_V2_ENABLED'],
-  ['api-gateway', 'API_CALLS_QUOTA_ENFORCED'],
-  ['automation-service', 'AUTOMATION_RUNS_QUOTA_ENFORCED'],
-]) {
-  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
-}
-// Organization deletion (docs/service-environment.md#organization-deletion): every switch declared
-// and off, so a workstation turns the consumers on before the scheduling.
-const deletionSwitches = [
-  ['identity-service', 'IDENTITY_ORGANIZATION_DELETION_ENABLED'],
-  ['notification-service', 'NOTIFICATION_ORGANIZATION_DELETION_ENABLED'],
-  ['task-service', 'TASK_ORGANIZATION_DELETION_ENABLED'],
-  ['automation-service', 'AUTOMATION_ORGANIZATION_DELETION_ENABLED'],
-  ['integration-service', 'INTEGRATION_ORGANIZATION_DELETION_ENABLED'],
-  ['storage-service', 'STORAGE_ORGANIZATION_DELETION_ENABLED'],
-  ['document-service', 'DOCUMENT_ORGANIZATION_DELETION_ENABLED'],
-  ['search-service', 'SEARCH_ORGANIZATION_DELETION_ENABLED'],
-  ['realtime-gateway', 'REALTIME_ORGANIZATION_DELETION_ENABLED'],
-  ['billing-service', 'BILLING_ORGANIZATION_DELETION_ENABLED'],
-  ['organization-service', 'ORGANIZATION_DELETION_ENABLED'],
+// The local feature switches (docs/development.md#local-feature-switches): every finished feature
+// whose prerequisites the stack provides is on, under the name its service reads, both as
+// .env.example sets it and as compose.local.yaml defaults it for a compose/.env without the line.
+// Stripe stays off and in test mode until a workstation adds its own test keys.
+const localSwitches = [
+  ['api-gateway', 'API_USAGE_METERING_ENABLED', 'true'], ['api-gateway', 'API_CALLS_QUOTA_ENFORCED', 'true'],
+  ['realtime-gateway', 'REALTIME_GIT_RELAYS_ENABLED', 'true'], ['realtime-gateway', 'REALTIME_PERSONAL_NOTICES_ENABLED', 'true'],
+  ['realtime-gateway', 'REALTIME_STATUS_MESSAGE_RELAYS_ENABLED', 'true'],
+  ['realtime-gateway', 'REALTIME_OWNERSHIP_TRANSFERS_ENABLED', 'true'], ['realtime-gateway', 'REALTIME_PAGED_RECIPIENTS_ENABLED', 'true'],
+  ['identity-service', 'AUTHENTICATION_COUNTER_RETENTION_ENABLED', 'true'], ['identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED', 'true'],
+  ['organization-service', 'ORGANIZATION_SEAT_QUOTA_ENABLED', 'true'], ['organization-service', 'ORGANIZATION_SEAT_ENTITLEMENT_EVENTS_ENABLED', 'true'],
+  ['organization-service', 'AUDIT_LOG_BILLING_EVENTS_ENABLED', 'true'], ['organization-service', 'AUDIT_LOG_QUOTA_V2_ENABLED', 'true'],
+  ['organization-service', 'ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED', 'true'],
+  ['organization-service', 'INVITATION_BATCH_BUDGET_ENFORCED', 'true'], ['organization-service', 'OWNERSHIP_TRANSFERS_ENABLED', 'true'],
+  ['billing-service', 'BILLING_USAGE_ENABLED', 'true'], ['billing-service', 'BILLING_NEW_FREE_LIMITS_ENABLED', 'true'],
+  ['billing-service', 'BILLING_SEAT_DECREASE_ENABLED', 'true'], ['billing-service', 'BILLING_SALES_REQUESTS_ENABLED', 'true'],
+  ['billing-service', 'BILLING_API_USAGE_METERING_ENABLED', 'true'], ['billing-service', 'BILLING_AUTOMATION_RUN_METERING_ENABLED', 'true'],
+  ['billing-service', 'BILLING_QUOTA_THRESHOLD_V2_ENABLED', 'true'],
+  ['billing-service', 'BILLING_STRIPE_WEBHOOK_MODE', 'test'], ['billing-service', 'BILLING_STRIPE_SETTLEMENT_ENABLED', 'false'],
+  ['billing-service', 'BILLING_STRIPE_FREE_RETURN_ENABLED', 'false'], ['billing-service', 'BILLING_STRIPE_WEBHOOK_INBOX_ENABLED', 'false'],
+  ['task-service', 'TRASH_WRITES_ENABLED', 'true'], ['task-service', 'TASK_IMPORTS_ENABLED', 'true'],
+  ['storage-service', 'STORAGE_BYTE_QUOTA_ENABLED', 'true'], ['storage-service', 'STORAGE_BILLING_ENTITLEMENTS_ENABLED', 'true'],
+  ['storage-service', 'STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED', 'true'], ['storage-service', 'STORAGE_IMPORTS_ENABLED', 'true'],
+  ['notification-service', 'QUOTA_ALERTS_V2_ENABLED', 'true'], ['notification-service', 'SIGN_IN_PROVIDER_EMAILS_ENABLED', 'true'],
+  ['notification-service', 'SALES_CONTACT_EMAIL', 'sales@cadenway.localhost'],
+  ['automation-service', 'AUTOMATION_TASK_TRIGGERS_ENABLED', 'true'],
+  ['automation-service', 'AUTOMATION_COMMENT_AND_NOTIFICATION_ACTIONS_ENABLED', 'true'],
+  ['automation-service', 'AUTOMATION_RUNS_QUOTA_ENFORCED', 'true'],
+  ['integration-service', 'GIT_LINK_EVENTS_ENABLED', 'true'], ['integration-service', 'GIT_LINK_PURGE_ENABLED', 'true'],
+  // Organization deletion (docs/service-environment.md#organization-deletion): the ten consumers
+  // and the scheduling.
+  ['identity-service', 'IDENTITY_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['notification-service', 'NOTIFICATION_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['task-service', 'TASK_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['automation-service', 'AUTOMATION_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['integration-service', 'INTEGRATION_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['storage-service', 'STORAGE_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['document-service', 'DOCUMENT_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['search-service', 'SEARCH_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['realtime-gateway', 'REALTIME_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['billing-service', 'BILLING_ORGANIZATION_DELETION_ENABLED', 'true'],
+  ['organization-service', 'ORGANIZATION_DELETION_ENABLED', 'true'],
 ];
-for (const [name, variable] of deletionSwitches) {
-  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
-}
-// Member last activity (docs/service-environment.md#member-last-activity): both switches declared
-// under the names the services read, and off.
-for (const [name, variable] of [
-  ['organization-service', 'ORGANIZATION_MEMBER_ACTIVITY_EVENTS_ENABLED'],
-  ['identity-service', 'IDENTITY_MEMBER_ACTIVITY_ENABLED'],
-]) {
-  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
+for (const [label, stack] of [['.env.example', services], ['the Compose defaults', defaultStack]]) {
+  for (const [name, variable, expected] of localSwitches) {
+    if (stack[name].environment[variable] !== expected) fail(`${name} ${variable} is not ${expected} with ${label}`);
+  }
+  // The latch watches the ownership transfer invalidation before the gateway gates on it.
+  if (stack['nats-streams'].environment?.REALTIME_LOCAL_INVALIDATION_DURABLES !== 'relay-organization-ownership-transferred') {
+    fail(`nats-streams does not latch the ownership transfer invalidation with ${label}`);
+  }
 }
 if ('MEMBER_ACTIVITY_EVENTS_ENABLED' in services['organization-service'].environment) {
   fail('organization-service still has MEMBER_ACTIVITY_EVENTS_ENABLED');
-}
-// Onboarding import (docs/service-environment.md#onboarding-import): both switches declared under
-// the names the services read, and off.
-for (const [name, variable] of [
-  ['storage-service', 'STORAGE_IMPORTS_ENABLED'],
-  ['task-service', 'TASK_IMPORTS_ENABLED'],
-]) {
-  if (services[name].environment[variable] !== 'false') fail(`${name} ${variable} is not off`);
-}
-// The browser posts signed forms to Garage from the web application, another origin: Traefik
+}// The browser posts signed forms to Garage from the web application, another origin: Traefik
 // answers its CORS for that origin only, with the Traefik port when it is not the default one.
 const corsOrigins = (labels) =>
   labels['traefik.http.middlewares.garage-cors.headers.accesscontrolalloworiginlist'].split(',').sort().join();
@@ -312,9 +321,9 @@ const gatewayNats = services['api-gateway'].environment;
 if (gatewayNats.NATS_USER !== 'api-gateway' || gatewayNats.NATS_URL !== 'nats://nats:4222' ||
     !gatewayNats.NATS_PASSWORD) fail('api-gateway NATS connection');
 if (!services['api-gateway'].depends_on?.['nats-streams']) fail('api-gateway does not wait for the streams');
-if (services['notification-service'].environment.SALES_CONTACT_EMAIL !== '') fail('sales mailbox');
 for (const [name, variable] of [
   ['organization-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['organization-service', 'BILLING_AUTHORITY_CURSOR_SECRET'],
+  ['organization-service', 'INVITATION_LINK_SECRET'],
   ['task-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['document-service', 'SEARCH_PROJECTION_CURSOR_SECRET'],
   ['storage-service', 'SEARCH_PROJECTION_CURSOR_SECRET'], ['storage-service', 'BILLING_PROJECTION_CURSOR_SECRET'],
   ['search-service', 'SEARCH_PALETTE_CURSOR_SECRET'],
