@@ -55,8 +55,10 @@ of its own project only, so neither Traefik routes to the other stack
 (`compose/tests/local-isolation.sh`). A stack started before this rule runs a Traefik that still
 reads every project: `docker compose up -d` in it first recreates that Traefik. Reach the second
 stack with `curl` or the API on its port (`http://api.cadenway.localhost:8080`): the addresses it
-publishes carry no port, so its web application, its allowed origins and the links of its e-mails
-still name the first stack. The gateway accepts exact origins only, which `:80` is not, and Compose
+publishes carry no port, so its web application, its allowed origins, the links of its e-mails and
+its federated continuations still name the first stack. A second stack therefore cannot complete a
+provider sign-in or the link of a sign-in provider: the gateway sends the browser back to the first
+stack's web application. The gateway accepts exact origins only, which `:80` is not, and Compose
 cannot leave out a default port, so they stay without one. The object storage is the exception:
 `STORAGE_S3_PUBLIC_ENDPOINT` of `.env.example` and Garage's CORS carry the port, the S3 client
 dropping 80 from the URLs it signs. Both stacks build the same image names
