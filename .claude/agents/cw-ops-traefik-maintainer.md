@@ -4,6 +4,7 @@ description: "Use to change Traefik in cadenway-ops: static configuration, the f
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries

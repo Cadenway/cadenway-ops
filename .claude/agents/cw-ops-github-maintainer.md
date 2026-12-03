@@ -4,6 +4,8 @@ description: "Use to change the .github/ folder of cadenway-ops: CI, release wor
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: medium
+color: orange
+isolation: worktree
 ---
 
 ## Assignment and execution boundaries
@@ -45,6 +47,8 @@ Not yours:
 - Every relative link of the changed Markdown resolves
 
 ## Report
+
+If you ran in a worktree, report its absolute path and list every modified or new file.
 
 List changed files with absolute paths and lines, decisions with their rules, exact check
 results and reasons for skipped checks, and remaining work with its owner. Separate static

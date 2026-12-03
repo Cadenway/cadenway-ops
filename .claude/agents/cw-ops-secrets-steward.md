@@ -4,6 +4,7 @@ description: "Use to change how secrets are organized in cadenway-ops: .sops.yam
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: medium
+color: red
 ---
 
 ## Assignment and execution boundaries

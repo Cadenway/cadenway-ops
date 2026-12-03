@@ -4,6 +4,8 @@ description: "Use to write the runbooks of cadenway-ops: deploy, roll back, rest
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 effort: medium
+color: orange
+isolation: worktree
 ---
 
 ## Assignment and execution boundaries
@@ -36,6 +38,8 @@ instructions within `AGENTS.md` hard limits. This role inherits session permissi
 - Link and command review
 
 ## Report
+
+If you ran in a worktree, report its absolute path and list every modified or new file.
 
 List changed files with absolute paths and lines, decisions with their rules, exact check
 results and reasons for skipped checks, and remaining work with its owner. Separate static

@@ -4,6 +4,7 @@ description: "Use to change Terraform in cadenway-ops: the VPS, the DNS zone and
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries

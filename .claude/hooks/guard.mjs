@@ -18,9 +18,11 @@
  * only acts inside a cadenway-ops checkout (marker: `.claude/.claude-plugin/plugin.json` named
  * cadenway-ops), so it is inert elsewhere.
  */
+import { spawnSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findCheckoutRoot, readHookPayload } from './hook-runtime.mjs';
+import { findCheckoutRoot, hasRepoMarker, readHookPayload } from './hook-runtime.mjs';
 
 const GENERATED = [
   [/^(?:.*\/)?node_modules\//, 'an installed dependency'],
@@ -57,6 +59,28 @@ const deny = (message) => ({ message });
 /** Walks upward from a path and returns the nearest cadenway-ops checkout root, or null. */
 export function findRepoRoot(start) {
   return findCheckoutRoot(start);
+}
+
+/** Resolves the checkout that owns a linked worktree's sibling repositories. */
+function findPrimaryCheckout(root) {
+  try {
+    const gitEntry = lstatSync(path.join(root, '.git'), { throwIfNoEntry: false });
+    if (!gitEntry?.isFile()) return root;
+  } catch {
+    return null;
+  }
+
+  const result = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (result.status !== 0) return null;
+  const commonDirectory = result.stdout.trimEnd();
+  if (!path.isAbsolute(commonDirectory)) return null;
+
+  const primary = path.dirname(commonDirectory);
+  return hasRepoMarker(primary) ? primary : null;
 }
 
 /** Extracts the text a tool intends to write (Write, Edit or MultiEdit payloads). */
@@ -119,7 +143,12 @@ function main() {
   const absolute = path.resolve(cwd, file);
   const session = findRepoRoot(cwd);
   if (session) {
-    const sibling = evaluateSibling(session, absolute);
+    const primary = findPrimaryCheckout(session);
+    if (!primary) {
+      process.stderr.write('Blocked: cannot resolve the primary checkout for this worktree.\n');
+      return 2;
+    }
+    const sibling = evaluateSibling(primary, absolute);
     if (sibling) {
       process.stderr.write(`Blocked: ${sibling.message}\n`);
       return 2;

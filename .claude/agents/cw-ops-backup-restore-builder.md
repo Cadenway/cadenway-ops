@@ -4,6 +4,7 @@ description: "Use to build backups in cadenway-ops: continuous PostgreSQL archiv
 tools: Skill, Read, Grep, Glob, Edit, Write, Bash
 model: opus
 effort: high
+color: orange
 ---
 
 ## Assignment and execution boundaries
