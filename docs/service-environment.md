@@ -353,7 +353,10 @@ a consumer left without its switch keeps its durable on the broker until an oper
 `compose/compose.local.yaml` gives the local stack the same switches, on, billing's key trusted by
 identity-service, storage's key trusted by billing-service, the Identity address of billing-service,
 the Billing address of storage-service and the sales mailbox `sales@cadenway.localhost`, in Mailpit.
-Stripe's switches stay off, in test mode, until a workstation adds its own Stripe test keys.
+Stripe's switches stay off, in test mode, until a workstation adds its own Stripe test keys, and
+`BILLING_SEAT_DECREASE_ENABLED`, which billing-service refuses without the settlement, follows
+`BILLING_STRIPE_SETTLEMENT_ENABLED`; `BILLING_NEW_FREE_LIMITS_ENABLED` and
+`BILLING_SALES_REQUESTS_ENABLED` follow `BILLING_USAGE_ENABLED` the same way.
 `compose/.env.example` lists them ([local feature switches](development.md#local-feature-switches)).
 
 ### Monthly usage metering
