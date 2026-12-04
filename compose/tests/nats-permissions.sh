@@ -123,6 +123,7 @@ notification EVENTS notification-service__request-two-step-email evt.user.two-st
 notification EVENTS notification-service__request-sign-in-provider-linked-email evt.user.sign-in-provider-linked.v1 identity organization
 notification EVENTS notification-service__request-sign-in-provider-unlinked-email evt.user.sign-in-provider-unlinked.v1 identity task
 notification EVENTS_RESTRICTED notification-service__request-code-email restricted.one-time-code.issued.v1 identity identity
+notification EVENTS_RESTRICTED notification-service__request-reauthentication-code-email restricted.reauthentication-code.issued.v1 identity identity
 notification EVENTS_RESTRICTED notification-service__request-password-reset-email restricted.password-reset-link.issued.v1 identity organization
 notification EVENTS_RESTRICTED notification-service__email-sales-request restricted.sales-request.submitted.v1 billing billing
 realtime-gateway EVENTS realtime-gateway__relay-session-revoked evt.session.revoked.v1 identity organization

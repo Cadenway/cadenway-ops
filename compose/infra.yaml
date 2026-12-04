@@ -74,7 +74,7 @@ services:
       # changes, not when a file it mounts does: changing this value with the file is what makes
       # every environment restart the broker with the new permissions (tests/nats-permissions.sh
       # checks that the two match).
-      NATS_SERVER_CONF_SHA256: c3949659410af6115d9fb214203ece37e7efbf9a2279c8c594da76f4abc55f06
+      NATS_SERVER_CONF_SHA256: 270acc934cee982622ab3ca1ea7ce6b110ee026b51da41278b06c76d512d9ab9
       # Read by nats/nats-server.conf: one user per backend, and the user that owns the streams.
       NATS_ADMIN_PASSWORD: ${NATS_ADMIN_PASSWORD}
       IDENTITY_NATS_PASSWORD: ${IDENTITY_NATS_PASSWORD}
