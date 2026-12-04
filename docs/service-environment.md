@@ -845,8 +845,9 @@ from the release of #76, so it can be released before they exist. Locally `.env.
 both from `PUBLIC_SCHEME` and `DOMAIN`, like the web application's origin in `ALLOWED_ORIGINS`, so
 they stay on an allowed origin when a workstation changes either. That origin carries no Traefik
 port, so a second stack on another port cannot complete a provider sign-in or a link
-([development](development.md#local-setup)). A workstation whose `compose/.env` predates them leaves
-both empty, and linking answers 503.
+([development](development.md#local-setup)). When `FEDERATED_CONTINUATION_URL` is unset, the local
+Compose override builds it from the same origin. An explicit empty value disables provider sign-in.
+When `FEDERATED_LINK_CONTINUATION_URL` is unset or empty, linking answers 503.
 
 identity-service reads no new variable: the providers come from `SOCIAL_SIGN_IN_CONFIG`
 ([social sign-in](#social-sign-in)). Its migrations `0016_sign_in_provider_links` and, from #54,

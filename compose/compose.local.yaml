@@ -188,7 +188,7 @@ services:
     profiles: [core, full]
     environment:
       ALLOWED_ORIGINS: ${PUBLIC_SCHEME:-https}://app.${DOMAIN},${PUBLIC_SCHEME:-https}://${DOMAIN}
-      FEDERATED_CONTINUATION_URL: ${FEDERATED_CONTINUATION_URL:-}
+      FEDERATED_CONTINUATION_URL: ${FEDERATED_CONTINUATION_URL-${PUBLIC_SCHEME:-https}://app.${DOMAIN}/auth/federated/continue}
       # Where the browser lands after linking a sign-in provider; empty, linking answers 503. Set,
       # the gateway refuses to start without FEDERATED_CONTINUATION_URL on the same origin
       # (docs/service-environment.md#linked-sign-in-providers).
