@@ -227,9 +227,16 @@ environment files or values. Compose resolves only the checked-in placeholders a
 Record any missing-variable warnings in the check result. A successful configuration check
 verifies the Compose definitions before runtime credentials are supplied.
 
+The service definitions require the internal token signing keys, which `compose/.env.example`
+leaves to the key generator. Like CI, generate throwaway keys into a temporary copy of the example
+and delete it afterwards; never point the checks at `compose/.env`.
+
 ```bash
+CHECK_ENV=$(mktemp)
+cp compose/.env.example "$CHECK_ENV"
+node compose/internal-token/generate-keys.mjs "$CHECK_ENV"
 pnpm format:check
-docker compose --env-file compose/.env.example -f compose/compose.yaml -f compose/compose.local.yaml --profile full config -q
+docker compose --env-file "$CHECK_ENV" -f compose/compose.yaml -f compose/compose.local.yaml --profile full config -q
 ACME_EMAIL=ci@example.com docker compose -f compose/edge.yaml config -q
 ```
 
@@ -237,11 +244,12 @@ Validate the staging and production definitions with their version files.
 
 ```bash
 ENVIRONMENT=staging CADENWAY_SERVICES=../environments/staging/services \
-  docker compose -p cadenway-staging --env-file compose/.env.example \
+  docker compose -p cadenway-staging --env-file "$CHECK_ENV" \
   --env-file environments/staging/versions.env -f compose/compose.yaml config -q
 ENVIRONMENT=prod CADENWAY_SERVICES=../environments/prod/services \
-  docker compose -p cadenway-prod --env-file compose/.env.example \
+  docker compose -p cadenway-prod --env-file "$CHECK_ENV" \
   --env-file environments/prod/versions.env -f compose/compose.yaml config -q
+rm -f "$CHECK_ENV"
 ```
 
 For the operations checks, use the same example inventory and shell files as CI.

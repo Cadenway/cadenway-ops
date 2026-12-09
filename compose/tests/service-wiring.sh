@@ -175,7 +175,8 @@ const called = {
   'api-gateway': Object.keys(trusted),
   'realtime-gateway': ['identity-service', 'organization-service', 'task-service'],
   'identity-service': ['organization-service'],
-  'organization-service': ['identity-service'],
+  // Billing's entitlements, for the audit purge (organization-service 0.4.0).
+  'organization-service': ['identity-service', 'billing-service'],
   'automation-service': ['task-service', 'notification-service', 'billing-service', 'organization-service'],
   'integration-service': ['task-service', 'organization-service'],
   // Storage trusts the task-service issuer through TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS, for the

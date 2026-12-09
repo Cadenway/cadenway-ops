@@ -30,9 +30,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
+      # The definitions require the internal token signing keys, which .env.example leaves to the
+      # generator since no key is committed. Throwaway keys, generated as a workstation generates its
+      # own, live in the runner's temporary folder for this job only; the generator prints none.
+      - name: Generate throwaway internal token keys
+        run: |
+          cp compose/.env.example "$RUNNER_TEMP/compose.env"
+          node compose/internal-token/generate-keys.mjs "$RUNNER_TEMP/compose.env"
       # Validates the whole stack with the local values; nothing is started.
       - run: >-
-          docker compose --env-file compose/.env.example
+          docker compose --env-file "$RUNNER_TEMP/compose.env"
           -f compose/compose.yaml -f compose/compose.local.yaml --profile full config -q
       # The edge of a host, and each environment with the versions the agent would apply.
       - run: docker compose -f compose/edge.yaml config -q
@@ -41,7 +48,7 @@ jobs:
       - run: |
           for env in staging prod; do
             ENVIRONMENT=$env CADENWAY_SERVICES=../environments/$env/services \
-              docker compose -p "cadenway-$env" --env-file compose/.env.example \
+              docker compose -p "cadenway-$env" --env-file "$RUNNER_TEMP/compose.env" \
               --env-file "environments/$env/versions.env" -f compose/compose.yaml config -q
           done
 
