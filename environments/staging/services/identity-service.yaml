@@ -6,10 +6,22 @@
 # NATS password and the password pepper) are referenced by name; they live in cadenway-ops, which
 # documents every variable below in docs/service-environment.md. A variable added here must exist
 # on the host before the release that reads it: the GitOps agent refuses a commit that leaves one
-# unset (IDENTITY_PASSWORD_PEPPER is there since cadenway-ops #19).
+# unset (IDENTITY_PASSWORD_PEPPER is there since cadenway-ops #19). WEBAUTHN_RP_ID and
+# WEBAUTHN_ORIGINS, the relying party of the security keys, come from DOMAIN and PUBLIC_SCHEME,
+# which every host has, in the form cadenway-ops documents (docs/service-environment.md, #29); the
+# release that reads them ships after that pull request.
 #
 # INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway and the realtime
-# gateway (ticket redemption). The folded scalar gives the service one line of JSON.
+# gateway (ticket redemption). The folded scalar gives the service one line of JSON. Stage the
+# optional Notification public keys in Identity before enabling the signed Notification caller.
+# Organization uses its own key for the verified-address lookup, and Billing its own
+# (BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS, optional and empty until Billing calls it): stage
+# the Billing public keys in Identity before enabling the Billing caller. Identity signs current
+# membership requests with its separate key; Organization must trust that issuer before rollout.
+#
+# SOCIAL_SIGN_IN_CONFIG, the JSON of the OAuth sign-in providers (client secrets and state keys
+# included), is optional: empty, every social sign-in provider stays off. cadenway-ops keeps it with
+# the secrets of the environment and documents it in docs/service-environment.md.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
@@ -28,7 +40,18 @@ services:
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+      NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL:?required for membership authorization}
+      IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${IDENTITY_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:?required for membership authorization}
       PASSWORD_PEPPER: ${IDENTITY_PASSWORD_PEPPER}
+      AUTHENTICATION_COUNTER_RETENTION_ENABLED: ${IDENTITY_AUTHENTICATION_COUNTER_RETENTION_ENABLED:-false}
+      IDENTITY_ORGANIZATION_DELETION_ENABLED: ${IDENTITY_ORGANIZATION_DELETION_ENABLED:-false}
+      IDENTITY_MEMBER_ACTIVITY_ENABLED: ${IDENTITY_MEMBER_ACTIVITY_ENABLED:-false}
+      WEBAUTHN_RP_ID: app.${DOMAIN}
+      WEBAUTHN_ORIGINS: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
+      SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}
     networks:
       - internal
     healthcheck:
