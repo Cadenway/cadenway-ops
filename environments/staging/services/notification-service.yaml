@@ -9,11 +9,41 @@
 #
 # INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway, and
 # automation-service (its notify action only). The folded scalar gives the service one line of JSON.
+# The optional Identity origin and Notification signer activate activity email together. Provision
+# the matching trust at Identity and the new broker consumer permissions before setting the pair.
+# The optional Task origin enables automation notices after Task trusts the Notification signer.
 #
 # SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD and MAIL_FROM are the outgoing e-mail, each from
 # the variable of the same name in cadenway-ops. WEB_APP_URL, the origin the links of the e-mails
 # point to, is built from PUBLIC_SCHEME and DOMAIN, as the ALLOWED_ORIGINS of the gateways, so no
 # environment sets it.
+#
+# SALES_CONTACT_EMAIL, optional, is the sales mailbox that receives the Enterprise sales requests of
+# billing-service. Empty, the sales request consumer does not start. Before setting it, grant the
+# notification user the consumer notification-service__email-sales-request on EVENTS_RESTRICTED
+# (filter restricted.sales-request.submitted.v1) and billing the publication of that subject.
+#
+# NOTIFICATION_QUOTA_ALERTS_V2_ENABLED, optional, defaults to false. true adds the consumer
+# notification-service__notify-quota-threshold-v2 on EVENTS (filter evt.quota.threshold-reached.v2)
+# beside the v1 one: grant it to the notification user first, and enable it before billing-service
+# publishes v2 (BILLING_QUOTA_THRESHOLD_V2_ENABLED), since the consumer starts with new events.
+#
+# NOTIFICATION_ORGANIZATION_DELETION_ENABLED, optional, defaults to false. true requires
+# NOTIFICATION_IDENTITY_SERVICE_URL, NOTIFICATION_ORGANIZATION_SERVICE_URL and the signer, and adds on
+# EVENTS the consumers notification-service__apply-organization-deleted (filter
+# evt.organization.deleted.v1), notification-service__apply-organization-deletion-scheduled (filter
+# evt.organization.deletion-scheduled.v1) and notification-service__apply-organization-deletion-cancelled
+# (filter evt.organization.deletion-cancelled.v1), and a 15-minute read of
+# GET /internal/v1/deleted-organizations of organization-service, which must trust the issuer
+# notification-service. Grant the consumers first, and enable it before organization-service enables
+# the scheduling of deletions.
+#
+# NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED, optional, defaults to false. true adds on EVENTS the
+# consumers notification-service__request-sign-in-provider-linked-email (filter
+# evt.user.sign-in-provider-linked.v1) and notification-service__request-sign-in-provider-unlinked-email
+# (filter evt.user.sign-in-provider-unlinked.v1), which send the security e-mails of the links of the
+# sign-in providers. Grant the consumers first, and enable it before the web application offers to
+# link a provider, since the consumers start with new events.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
@@ -32,11 +62,20 @@ services:
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "automation-service": [${AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+      IDENTITY_SERVICE_URL: ${NOTIFICATION_IDENTITY_SERVICE_URL:-}
+      ORGANIZATION_SERVICE_URL: ${NOTIFICATION_ORGANIZATION_SERVICE_URL:-}
+      TASK_SERVICE_URL: ${NOTIFICATION_TASK_SERVICE_URL:-}
+      QUOTA_ALERTS_V2_ENABLED: ${NOTIFICATION_QUOTA_ALERTS_V2_ENABLED:-false}
+      NOTIFICATION_ORGANIZATION_DELETION_ENABLED: ${NOTIFICATION_ORGANIZATION_DELETION_ENABLED:-false}
+      SIGN_IN_PROVIDER_EMAILS_ENABLED: ${NOTIFICATION_SIGN_IN_PROVIDER_EMAILS_ENABLED:-false}
+      INTERNAL_TOKEN_PRIVATE_JWK: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:-}
       SMTP_HOST: ${SMTP_HOST}
       SMTP_PORT: ${SMTP_PORT}
       SMTP_USER: ${SMTP_USER}
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       MAIL_FROM: ${MAIL_FROM}
+      SITE_CONTACT_SUPPORT_ADDRESS: ${SITE_CONTACT_SUPPORT_ADDRESS:-}
+      SALES_CONTACT_EMAIL: ${SALES_CONTACT_EMAIL:-}
       WEB_APP_URL: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
     networks:
       - internal
