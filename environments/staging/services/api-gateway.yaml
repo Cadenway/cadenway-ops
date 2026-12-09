@@ -16,8 +16,14 @@ services:
     environment:
       PORT: '3000'
       REDIS_URL: ${REDIS_URL}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       # The web application and the website, the only origins CORS and the CSRF check accept.
       ALLOWED_ORIGINS: ${PUBLIC_SCHEME:-https}://app.${DOMAIN},${PUBLIC_SCHEME:-https}://${DOMAIN}
+      # Enable after the Webapp serves the continuation route on its configured origin.
+      FEDERATED_CONTINUATION_URL: ${FEDERATED_CONTINUATION_URL:-}
+      # Enable after the Webapp serves /account/security/sign-in-providers/continue. Optional: unset,
+      # linking answers 503. When set, it requires FEDERATED_CONTINUATION_URL on the same origin.
+      FEDERATED_LINK_CONTINUATION_URL: ${FEDERATED_LINK_CONTINUATION_URL:-}
       INTERNAL_TOKEN_ISSUER: api-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
@@ -30,6 +36,23 @@ services:
       AUTOMATION_SERVICE_URL: ${AUTOMATION_SERVICE_URL}
       INTEGRATION_SERVICE_URL: ${INTEGRATION_SERVICE_URL}
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL}
+      # Metering of the personal API token calls for Billing (api-usage.recorded.v1). Off until the
+      # environment sets API_USAGE_METERING_ENABLED=true, once it holds API_GATEWAY_NATS_PASSWORD
+      # and its NATS grants the api-gateway user: publish evt.api-usage.recorded.v1 (exactly),
+      # $JS.API.INFO, $JS.API.STREAM.NAMES and $JS.API.STREAM.INFO.EVENTS; subscribe
+      # _INBOX.api-gateway.> (the kit sets the inbox prefix to _INBOX.<NATS_USER>, for the
+      # JetStream acknowledgements). Off, the gateway opens no NATS connection and ignores the three
+      # NATS entries; on, it serves even while NATS is unreachable.
+      API_USAGE_METERING_ENABLED: ${API_USAGE_METERING_ENABLED:-false}
+      NATS_URL: ${NATS_URL:-}
+      NATS_USER: api-gateway
+      NATS_PASSWORD: ${API_GATEWAY_NATS_PASSWORD:-}
+      # Monthly API call allowance of the personal API tokens (429 quota.api-calls-exceeded). Off
+      # until the environment sets API_CALLS_QUOTA_ENFORCED=true, once its billing-service serves
+      # getBillingQuotaStatusInternal; on, the gateway serves whenever Billing cannot answer.
+      # Requires API_USAGE_METERING_ENABLED=true (Billing counts only the metered calls): the
+      # gateway refuses to start with enforcement on and metering off.
+      API_CALLS_QUOTA_ENFORCED: ${API_CALLS_QUOTA_ENFORCED:-false}
     networks:
       - edge
       - internal
