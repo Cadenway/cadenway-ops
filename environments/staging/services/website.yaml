@@ -2,12 +2,24 @@
 # On each release the deploy workflow checks it and copies it into cadenway-ops, as
 # environments/<env>/services/website.yaml for the environment it deploys to.
 #
+# Requires cadenway-webapp 0.2.0 or later deployed in the same environment: the sign-in link opens
+# the web application at <app>/en/login or <app>/fr/login, which earlier versions do not serve. The
+# deploy workflow reads the line below from the release it deploys and refuses an environment whose
+# WEBAPP_VERSION is older; a release without such a line has no requirement. The origin comes from
+# WEBAPP_ORIGIN, app.<domain> of the environment.
+# cadenway.requires-webapp: 0.2.0
+#
 # Prerendered static files served on the domain itself (cadenway.com in production) through
 # Traefik; www.<domain> redirects there permanently.
 services:
   website:
     image: ghcr.io/${GHCR_OWNER}/cadenway-website:${WEBSITE_VERSION}
     restart: unless-stopped
+    environment:
+      # The web application of the same environment (app.<domain>), which the sign-in links open. A
+      # local stack on another Traefik port (TRAEFIK_HTTP_PORT, set by the local stack only) keeps it;
+      # staging and production leave it empty.
+      WEBAPP_ORIGIN: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
     networks:
       - edge
     # The environment in the router, service and network names keeps two stacks apart on one shared
