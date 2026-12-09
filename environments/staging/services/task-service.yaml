@@ -4,12 +4,14 @@
 #
 # Internal service: no Traefik label, no published port. Secret values (the database URLs and the
 # NATS password) are referenced by name; they live in cadenway-ops, which documents every variable
-# below in docs/service-environment.md. A variable added here must exist on the host before the
+# below in docs/service-environment.md. A required variable must exist on the host before the
 # release that reads it: the GitOps agent refuses a commit that leaves one unset.
 #
 # INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway, the realtime
 # gateway (access checks before a socket joins a room), and automation-service and
-# integration-service (actions only). The folded scalar gives the service one line of JSON.
+# integration-service (actions only). Document and Search trust can be provisioned separately.
+# Search export also needs the same cursor key on each Task replica. The folded scalar gives the
+# service one line of JSON.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
@@ -20,11 +22,29 @@ services:
     restart: unless-stopped
     environment:
       PORT: '3013'
+      TASK_SERVICE_OUTBOX_MODE: ${TASK_SERVICE_OUTBOX_MODE:-legacy}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       DATABASE_URL: ${TASK_SERVICE_DATABASE_URL}
       NATS_URL: ${NATS_URL}
       NATS_USER: task
       NATS_PASSWORD: ${TASK_NATS_PASSWORD}
       INTERNAL_TOKEN_AUDIENCE: task-service
+      DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${DOCUMENT_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${NOTIFICATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      TASK_MEMBERSHIP_AUTHORITY_MODE: ${TASK_MEMBERSHIP_AUTHORITY_MODE:-required}
+      ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL:-}
+      TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${TASK_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:-}
+      SEARCH_PROJECTION_CURSOR_SECRET: ${TASK_SEARCH_PROJECTION_CURSOR_SECRET:-}
+      # Off until the release that turns the trash on (docs/development.md, "Trash writes").
+      TRASH_WRITES_ENABLED: ${TASK_SERVICE_TRASH_WRITES_ENABLED:-false}
+      # Off until the NATS grants of the three deletion consumers reach the broker
+      # (docs/development.md, "Organization deletion").
+      TASK_ORGANIZATION_DELETION_ENABLED: ${TASK_ORGANIZATION_DELETION_ENABLED:-false}
+      # Off until storage-service serves the import sources and trusts the task-service issuer
+      # (docs/development.md, "Imports"); on, it needs STORAGE_SERVICE_URL and the signing key above.
+      TASK_IMPORTS_ENABLED: ${TASK_IMPORTS_ENABLED:-false}
+      STORAGE_SERVICE_URL: ${STORAGE_SERVICE_URL:-}
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
@@ -39,6 +59,30 @@ services:
       retries: 5
       start_period: 20s
     deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  task-service-relay:
+    image: ghcr.io/${GHCR_OWNER}/cadenway-task-service:${TASK_SERVICE_VERSION}
+    restart: unless-stopped
+    environment:
+      PORT: '3013'
+      TASK_SERVICE_ROLE: outbox-relay
+      DATABASE_URL: ${TASK_SERVICE_DATABASE_URL}
+      NATS_URL: ${NATS_URL}
+      NATS_USER: task
+      NATS_PASSWORD: ${TASK_NATS_PASSWORD}
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3013/health/ready']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    deploy:
+      replicas: ${TASK_SERVICE_RELAY_REPLICAS:-0}
       resources:
         limits:
           memory: 256M
