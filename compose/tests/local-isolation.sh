@@ -8,8 +8,9 @@
 #   bash compose/tests/local-isolation.sh
 #
 # It renders the configuration of compose.yaml and compose.local.yaml with the local values of
-# compose/.env.example: nothing is started, compose/.env is never read. The only container is a
-# short-lived Node process that reads the rendered configurations.
+# compose/.env.example, copied to a temporary folder with throwaway internal token keys: nothing is
+# started, compose/.env is never read or written. The only containers are short-lived Node
+# processes that generate the keys and read the rendered configurations.
 #
 # The assertions are strings evaluated by `check`, so they expand late on purpose, and the helpers
 # they call look unused.
@@ -31,6 +32,14 @@ IMAGE=$(sed -n '/^  internal-token-keys:/,/^$/s/^ *image: //p' compose.local.yam
 readonly IMAGE
 readonly FIRST=cadenway-test-isolation-a SECOND=cadenway-test-isolation-b
 
+# The service definitions require the internal token signing keys, which .env.example leaves to the
+# generator: the copy receives throwaway ones, as a workstation's compose/.env does. No value is
+# printed.
+cp .env.example "$WORK/.env"
+docker run --rm --network none -v "$MOUNT:/work" -v "$(host_path internal-token):/keys:ro" \
+  "$IMAGE" node /keys/generate-keys.mjs /work/.env >/dev/null
+readonly ENV_FILE="$MOUNT/.env"
+
 # Renders a configuration as JSON into the temporary folder. Arguments: the file name, then the
 # options of `docker compose` before `config`. Exits on an invalid configuration.
 render() {
@@ -44,13 +53,13 @@ render() {
 }
 # The local stack, with every profile. Arguments: the file name, then the project options.
 local_stack() {
-  render "$1" "${@:2}" --env-file .env.example -f compose.yaml -f compose.local.yaml --profile full
+  render "$1" "${@:2}" --env-file "$ENV_FILE" -f compose.yaml -f compose.local.yaml --profile full
 }
 local_stack first -p "$FIRST"
 local_stack second -p "$SECOND"
 local_stack default
 ENVIRONMENT=staging CADENWAY_SERVICES=../environments/staging/services \
-  render staging -p cadenway-staging --env-file .env.example \
+  render staging -p cadenway-staging --env-file "$ENV_FILE" \
   --env-file ../environments/staging/versions.env -f compose.yaml
 
 # Prints, for each configuration, `<file>.<fact>=<value>` lines: its project, its edge network,

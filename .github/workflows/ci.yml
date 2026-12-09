@@ -31,8 +31,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
       # The definitions require the internal token signing keys, which .env.example leaves to the
-      # generator since no key is committed. Throwaway keys, generated as a workstation generates its
-      # own, live in the runner's temporary folder for this job only; the generator prints none.
+      # generator since no key is committed. Throwaway keys, generated as a workstation generates
+      # its own, live in the runner's temporary folder for this job only; the generator prints none.
       - name: Generate throwaway internal token keys
         run: |
           cp compose/.env.example "$RUNNER_TEMP/compose.env"
