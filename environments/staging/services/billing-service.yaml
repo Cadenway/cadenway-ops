@@ -2,13 +2,13 @@
 # On each release the deploy workflow checks it and copies it into cadenway-ops, as
 # environments/<env>/services/billing-service.yaml for the environment it deploys to.
 #
-# Internal service: no Traefik label, no published port. Secret values (the database URLs and the
-# NATS password) are referenced by name; they live in cadenway-ops, which documents every variable
+# Internal service: no Traefik label, no published port. Secret values (the database URLs, the
+# NATS password, the Stripe API key, webhook secrets and invoice cursor key) are referenced by name; they live in cadenway-ops, which documents every variable
 # below in docs/service-environment.md. A variable added here must exist on the host before the
 # release that reads it: the GitOps agent refuses a commit that leaves one unset.
 #
-# INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway only. The folded
-# scalar gives the service one line of JSON.
+# The API gateway has its existing issuer binding. Public keys for the two quota owners are
+# optional and allow only the signed entitlement reader after they have been provisioned.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
@@ -23,7 +23,38 @@ services:
       NATS_URL: ${NATS_URL}
       NATS_USER: billing
       NATS_PASSWORD: ${BILLING_NATS_PASSWORD}
+      BILLING_USAGE_ENABLED: ${BILLING_USAGE_ENABLED:-false}
+      BILLING_API_USAGE_METERING_ENABLED: ${BILLING_API_USAGE_METERING_ENABLED:-false}
+      BILLING_AUTOMATION_RUN_METERING_ENABLED: ${BILLING_AUTOMATION_RUN_METERING_ENABLED:-false}
+      BILLING_QUOTA_THRESHOLD_V2_ENABLED: ${BILLING_QUOTA_THRESHOLD_V2_ENABLED:-false}
+      ORGANIZATION_SERVICE_URL: ${BILLING_ORGANIZATION_SERVICE_URL:-}
+      STORAGE_SERVICE_URL: ${BILLING_STORAGE_SERVICE_URL:-}
+      INTERNAL_TOKEN_PRIVATE_JWK: ${BILLING_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:-}
+      BILLING_STRIPE_WEBHOOK_MODE: ${BILLING_STRIPE_WEBHOOK_MODE:-test}
+      BILLING_STRIPE_WEBHOOK_SECRETS: ${BILLING_STRIPE_WEBHOOK_SECRETS:-}
+      BILLING_STRIPE_SETTLEMENT_ENABLED: ${BILLING_STRIPE_SETTLEMENT_ENABLED:-false}
+      BILLING_STRIPE_FREE_RETURN_ENABLED: ${BILLING_STRIPE_FREE_RETURN_ENABLED:-false}
+      BILLING_STRIPE_WEBHOOK_INBOX_ENABLED: ${BILLING_STRIPE_WEBHOOK_INBOX_ENABLED:-false}
+      BILLING_STRIPE_API_KEY: ${BILLING_STRIPE_API_KEY:-}
+      BILLING_STRIPE_TEAM_PRICE_IDS: ${BILLING_STRIPE_TEAM_PRICE_IDS:-}
+      BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID: ${BILLING_STRIPE_TEAM_MONTHLY_PRICE_ID:-}
+      BILLING_STRIPE_TEAM_YEARLY_PRICE_ID: ${BILLING_STRIPE_TEAM_YEARLY_PRICE_ID:-}
+      BILLING_STRIPE_CHECKOUT_PRICE_ID: ${BILLING_STRIPE_CHECKOUT_PRICE_ID:-}
+      BILLING_STRIPE_CHECKOUT_SUCCESS_URL: ${BILLING_STRIPE_CHECKOUT_SUCCESS_URL:-}
+      BILLING_STRIPE_CHECKOUT_CANCEL_URL: ${BILLING_STRIPE_CHECKOUT_CANCEL_URL:-}
+      BILLING_STRIPE_INVOICE_CURSOR_KEY: ${BILLING_STRIPE_INVOICE_CURSOR_KEY:-}
+      BILLING_STRIPE_PORTAL_CONFIGURATION_ID: ${BILLING_STRIPE_PORTAL_CONFIGURATION_ID:-}
+      BILLING_WEB_ORIGIN: ${BILLING_WEB_ORIGIN:-}
+      BILLING_WEB_BILLING_PATH: ${BILLING_WEB_BILLING_PATH:-/organization/billing}
+      BILLING_SEAT_DECREASE_ENABLED: ${BILLING_SEAT_DECREASE_ENABLED:-false}
+      BILLING_NEW_FREE_LIMITS_ENABLED: ${BILLING_NEW_FREE_LIMITS_ENABLED:-false}
+      BILLING_SALES_REQUESTS_ENABLED: ${BILLING_SALES_REQUESTS_ENABLED:-false}
+      BILLING_ORGANIZATION_DELETION_ENABLED: ${BILLING_ORGANIZATION_DELETION_ENABLED:-false}
+      IDENTITY_SERVICE_URL: ${BILLING_IDENTITY_SERVICE_URL:-}
       INTERNAL_TOKEN_AUDIENCE: billing-service
+      ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${STORAGE_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
     networks:
