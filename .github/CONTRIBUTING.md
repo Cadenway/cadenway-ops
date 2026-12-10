@@ -83,8 +83,9 @@ The checks run in CI on every pull request; report in the pull request the ones 
 ## Releases and deployment
 
 This repository is not versioned: every merge to `main` is the new desired state, and the GitOps
-agent on the VPS pulls it. `environments/staging/` is updated automatically by the services' deploy
-workflows; `environments/prod/` and `terraform/` change only after an approval. Terraform runs only
+agent on the VPS pulls it. `environments/staging/` and `environments/prod/` change only when someone runs
+a service's Deploy workflow by hand (production after an approval); a release deploys nothing.
+`terraform/` changes only after an approval. Terraform runs only
 from the GitHub Action.
 
 ## GitHub files
