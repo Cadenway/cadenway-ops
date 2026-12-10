@@ -36,7 +36,8 @@ configs:
     content: |
       {
         "apiUrl": "${PUBLIC_SCHEME:-https}://api.${DOMAIN}",
-        "realtimeUrl": "${PUBLIC_SCHEME:-https}://realtime.${DOMAIN}"
+        "realtimeUrl": "${PUBLIC_SCHEME:-https}://realtime.${DOMAIN}",
+        "siteUrl": "${PUBLIC_SCHEME:-https}://${DOMAIN}"
       }
 
 # Declared identically by cadenway-ops and by every definition it includes.
