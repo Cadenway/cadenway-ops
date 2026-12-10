@@ -21,7 +21,9 @@ staging or to production, is always a manual decision.
    the definition into `environments/<env>/services/` and the version into
    `environments/<env>/versions.env` (`staging`, which local development runs too, or `prod`). Each
    environment runs its own copy: a staging deploy never changes what production runs. The deploy
-   job writes the commit the check resolved from the tag, never the tag again. The check also refuses
+   job writes the commit the check resolved from the tag, never the tag again, and pins the image of
+   the copied definition to the digest it checked (`…:${<SERVICE>_VERSION}@sha256:…`): hosts pull
+   exactly that image, even if the tag later moved, and `versions.env` keeps the bare version. The check also refuses
    an image not built from that commit (its `org.opencontainers.image.revision` label), and the
    deploy job checks the release, tag commit and image digest again after the approval. The release
    workflow refuses to overwrite a published version. Requests of one environment are ordered by run
