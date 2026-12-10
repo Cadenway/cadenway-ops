@@ -921,6 +921,51 @@ on, note `num_pending` of both durables, then read the skipped deliveries in
 `security_email_deliveries` of notification-service. The durables stay on the broker until an
 operator removes them, and the grants stay until no running release uses them.
 
+### SSO re-authentication
+
+An account that signs in only through the company SSO of its organization (SAML) confirms its
+identity at the identity provider before a sensitive action, instead of by e-mail code.
+identity-service starts and finishes the flow (Cadenway/cadenway-identity-service#61 and #63, its
+migration `0021` only expands the schema) and answers the shared SAML callback with a receipt whose
+`purpose` is `reauthentication`. The API gateway serves `POST /v1/auth/reauthentication/sso` and
+`POST /v1/auth/reauthentication/sso/finish` and sends such a receipt to the re-authentication
+continuation of the web application (Cadenway/cadenway-api-gateway#90). No broker grant is needed.
+
+| Variable                                      | Read by          | Definition default | Locally                                                        | Starts                                                                                                                                                     |
+| --------------------------------------------- | ---------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FEDERATED_REAUTHENTICATION_CONTINUATION_URL` | API gateway      | empty              | `http://app.cadenway.localhost/auth/reauthentication/continue` | Where the browser lands after re-authenticating at the SSO; empty, the start answers `503 upstream.unavailable` and a re-authentication receipt is refused |
+| `IDENTITY_SSO_REAUTHENTICATION_ENABLED`       | identity-service | `false`            | `false`                                                        | Offers the `sso` method to SSO-only accounts in `auth.reauthentication-required`; off, they keep the e-mail methods                                        |
+
+The gateway validates the URL at start-up like the other continuations
+([linked sign-in providers](#linked-sign-in-providers)): exactly
+`<web application origin>/auth/reauthentication/continue`, and, once set, on the origin of
+`FEDERATED_CONTINUATION_URL`, which must be set too, or the gateway refuses to start. In staging and
+production it is `https://app.<domain>/auth/reauthentication/continue`. The operator provides it, and
+the switch, in `secrets.sops.env` beside the other continuations: the gateway and identity-service
+definitions their deploy workflows copy declare both with an empty or `false` default, so either
+release can ship before the values exist. Locally `.env.example` builds the URL from
+`PUBLIC_SCHEME` and `DOMAIN`, and `compose.local.yaml` builds the same value when `compose/.env`
+lacks the line. Like the other continuations it carries no Traefik port, since it must share the
+origin of the sign-in continuation and of `ALLOWED_ORIGINS`. The local switch stays off until the
+web application serves the continuation.
+
+Each step needs the previous one in the environment, on every replica.
+
+1. **Releases.** Deploy the identity-service release with #61 and #63 (its migration runs first),
+   the switch still `false`, and the API gateway release with #90 on every instance that serves the
+   SAML callback: a gateway that predates it would read a re-authentication receipt as a sign-in.
+2. **Web application.** Deploy the web application release that serves
+   `/auth/reauthentication/continue`.
+3. **Continuation.** Set `FEDERATED_REAUTHENTICATION_CONTINUATION_URL` to the value above.
+4. **Switch.** Set `IDENTITY_SSO_REAUTHENTICATION_ENABLED=true`, in staging first: with an SSO-only
+   account, start a sensitive action, confirm at the identity provider and check that the action
+   completes. Production follows once staging passes.
+
+Rollback: set the switch to `false` on every identity-service replica first. Once the last replica
+has it off, wait at least 15 minutes (the flow lifetime of 10 minutes, then the callback and receipt
+windows of 2 minutes each) before rolling the gateway or identity-service back, or emptying the
+continuation, so that no re-authentication in flight reaches a release that cannot finish it.
+
 ### Onboarding import
 
 Step B18 imports Trello, Jira and CSV exports into a space (`openapi/public/imports.yaml`,
