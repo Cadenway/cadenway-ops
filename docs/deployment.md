@@ -2,19 +2,27 @@
 
 [Documentation index](README.md) · [Architecture](architecture.md) · [Environments](../environments/README.md)
 
-## How a release reaches a server
+## Release and deployment are separate
+
+A release only builds and publishes an image; it deploys nothing. Deploying a released version, to
+staging or to production, is always a manual decision.
 
 1. A pull request merged on a service's `main` updates its release pull request (release-please).
-2. Merging the release pull request tags `vX.Y.Z`; the service's `release.yml` builds the image
-   `ghcr.io/<org>/cadenway-<service>:X.Y.Z` (linux/amd64) and calls its `deploy.yml`.
-3. `deploy.yml` checks the service's `deploy/compose.yaml` (only the keys, image, networks and
-   Traefik rules a Cadenway service needs: no volume, no privilege, no other domain), then commits to
-   `cadenway-ops` `main` with the deploy app: the definition into
-   `environments/staging/services/` (which local development runs too) and the version into
-   `environments/staging/versions.env`. After a reviewer approves the
-   `production` environment of the service, it writes `environments/prod/services/` and
-   `environments/prod/versions.env`. Each environment runs its own copy: a staging release never
-   changes what production runs.
+2. Merging the release pull request tags `vX.Y.Z` and creates the GitHub release; the service's
+   `release.yml` builds the image `ghcr.io/<org>/cadenway-<service>:X.Y.Z` (linux/amd64) and pushes
+   it to GHCR. Nothing else happens: no environment changes.
+3. To deploy, an operator runs the service's **Deploy** workflow by hand (Actions > Deploy > Run
+   workflow, from `main`) with two inputs: `version` (`X.Y.Z`, without the `v`) and `environment`
+   (`staging` or `production`). Its first job refuses a version that is not a published release of
+   the service, whose tag is missing or whose image is not on GHCR, and checks the release's
+   `deploy/compose.yaml` (only the keys, image, networks and Traefik rules a Cadenway service needs:
+   no volume, no privilege, no other domain). For `production`, a reviewer then approves the
+   `production` environment. The deploy job commits to `cadenway-ops` `main` with the deploy app:
+   the definition into `environments/<env>/services/` and the version into
+   `environments/<env>/versions.env` (`staging`, which local development runs too, or `prod`). Each
+   environment runs its own copy: a staging deploy never changes what production runs. Deploys of
+   one environment run one at a time; in production, a newer run replaces one still waiting for its
+   approval.
 4. On each host, the GitOps agent (`agent/cadenway-agent.sh`, a systemd timer every minute) fetches
    `main`, and for each environment it runs: decrypts the secrets into `/run`, refuses a commit that
    leaves a variable unset, brings the infrastructure up, then for each deployable whose fingerprint
@@ -61,9 +69,9 @@ The agent never lets lost state reset it: when it cannot save the count (full or
 the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
 last. Both are notified.
 
-Rollback: run the service's **Deploy** workflow by hand with the previous version. It writes the
-older definition and version through the same path, staging then production. A newer deploy replaces
-a production deploy still waiting for its approval.
+Rollback: run the service's **Deploy** workflow by hand with an older released version and the
+environment to roll back (production still needs its approval). It writes the older definition and
+version through the same path; the other environment is left as it is.
 
 ## Topologies
 
