@@ -24,6 +24,9 @@ services:
       # Enable after the Webapp serves /account/security/sign-in-providers/continue. Optional: unset,
       # linking answers 503. When set, it requires FEDERATED_CONTINUATION_URL on the same origin.
       FEDERATED_LINK_CONTINUATION_URL: ${FEDERATED_LINK_CONTINUATION_URL:-}
+      # Enable after the Webapp serves /auth/reauthentication/continue. Optional: unset, the SSO
+      # re-authentication answers 503. When set, it requires FEDERATED_CONTINUATION_URL on the same origin.
+      FEDERATED_REAUTHENTICATION_CONTINUATION_URL: ${FEDERATED_REAUTHENTICATION_CONTINUATION_URL:-}
       INTERNAL_TOKEN_ISSUER: api-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
