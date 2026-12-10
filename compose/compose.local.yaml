@@ -226,6 +226,9 @@ services:
       INTEGRATION_SERVICE_URL: ${INTEGRATION_SERVICE_URL}
       SEARCH_SERVICE_URL: ${SEARCH_SERVICE_URL}
     labels: *edge
+    # The staging definitions pin the released digest; the local stack runs its own build, so its
+    # image stays unpinned.
+    image: ghcr.io/${GHCR_OWNER}/cadenway-api-gateway:${API_GATEWAY_VERSION}
     build:
       context: ../../cadenway-api-gateway
       secrets: [npmrc]
@@ -262,6 +265,7 @@ services:
       # existed (docs/service-environment.md#organization-deletion).
       REALTIME_ORGANIZATION_DELETION_ENABLED: ${REALTIME_ORGANIZATION_DELETION_ENABLED:-true}
     labels: *edge
+    image: ghcr.io/${GHCR_OWNER}/cadenway-realtime-gateway:${REALTIME_GATEWAY_VERSION}
     build:
       context: ../../cadenway-realtime-gateway
       secrets: [npmrc]
@@ -307,6 +311,7 @@ services:
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "organization-service": [${ORGANIZATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-identity-service:${IDENTITY_SERVICE_VERSION}
     build:
       context: ../../cadenway-identity-service
       secrets: [npmrc]
@@ -376,6 +381,7 @@ services:
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "identity-service": [${IDENTITY_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-organization-service:${ORGANIZATION_SERVICE_VERSION}
     build:
       context: ../../cadenway-organization-service
       secrets: [npmrc]
@@ -443,6 +449,7 @@ services:
       INTERNAL_TOKEN_AUDIENCE: billing-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-billing-service:${BILLING_SERVICE_VERSION}
     build:
       context: ../../cadenway-billing-service
       secrets: [npmrc]
@@ -483,6 +490,7 @@ services:
         "realtime-gateway": [${REALTIME_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "automation-service": [${AUTOMATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}],
         "integration-service": [${INTEGRATION_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-task-service:${TASK_SERVICE_VERSION}
     build:
       context: ../../cadenway-task-service
       secrets: [npmrc]
@@ -515,6 +523,7 @@ services:
       INTERNAL_TOKEN_AUDIENCE: document-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-document-service:${DOCUMENT_SERVICE_VERSION}
     build:
       context: ../../cadenway-document-service
       secrets: [npmrc]
@@ -566,6 +575,7 @@ services:
       S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID}
       S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY}
       S3_FORCE_PATH_STYLE: ${STORAGE_S3_FORCE_PATH_STYLE}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-storage-service:${STORAGE_SERVICE_VERSION}
     build:
       context: ../../cadenway-storage-service
       secrets: [npmrc]
@@ -614,6 +624,7 @@ services:
       SMTP_ALLOW_INSECURE_LOCAL: 'true'
       MAIL_FROM: ${MAIL_FROM}
       WEB_APP_URL: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-notification-service:${NOTIFICATION_SERVICE_VERSION}
     build:
       context: ../../cadenway-notification-service
       secrets: [npmrc]
@@ -647,6 +658,7 @@ services:
       # As AUTOMATION_ORGANIZATION_SERVICE_URL on a host: the deleted organizations it recovers.
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       AUTOMATION_ORGANIZATION_DELETION_ENABLED: ${AUTOMATION_ORGANIZATION_DELETION_ENABLED:-true}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-automation-service:${AUTOMATION_SERVICE_VERSION}
     build:
       context: ../../cadenway-automation-service
       secrets: [npmrc]
@@ -673,6 +685,7 @@ services:
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL}
       INTEGRATION_ORGANIZATION_DELETION_ENABLED: ${INTEGRATION_ORGANIZATION_DELETION_ENABLED:-true}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-integration-service:${INTEGRATION_SERVICE_VERSION}
     build:
       context: ../../cadenway-integration-service
       secrets: [npmrc]
@@ -700,6 +713,7 @@ services:
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
       MEILI_URL: ${MEILI_URL}
       MEILI_API_KEY: ${MEILI_MASTER_KEY}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-search-service:${SEARCH_SERVICE_VERSION}
     build:
       context: ../../cadenway-search-service
       secrets: [npmrc]
@@ -715,6 +729,7 @@ services:
   webapp:
     profiles: [core, full]
     labels: *edge
+    image: ghcr.io/${GHCR_OWNER}/cadenway-webapp:${WEBAPP_VERSION}
     build:
       context: ../../cadenway-webapp
       secrets: [npmrc]
@@ -732,6 +747,7 @@ services:
       # the sources works before the staging definition carries it. It follows TRAEFIK_HTTP_PORT, as
       # a second stack on another port has its own web application.
       WEBAPP_ORIGIN: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
+    image: ghcr.io/${GHCR_OWNER}/cadenway-website:${WEBSITE_VERSION}
     build:
       context: ../../cadenway-website
       secrets: [npmrc]

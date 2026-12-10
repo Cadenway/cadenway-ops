@@ -9,9 +9,9 @@ runs it (see [deployment](../docs/deployment.md)).
 | `versions.env`     | the deploy workflow of each service (bot) | `<DEPLOYABLE>_VERSION=1.4.0`, one per line                                     |
 | `secrets.sops.env` | an operator, with `sops`                  | the secrets below, encrypted with SOPS and age                                 |
 
-A deployable without a line in `versions.env` is not started. A human edits `versions.env` only to
-roll back; the deploy workflow of the service (`workflow_dispatch` with the older version) does the
-same with a reviewed commit.
+A deployable without a line in `versions.env` is not started. Nobody edits `versions.env` or
+`services/` by hand, not even to roll back: the definitions pin the image digest, so only the
+service's Deploy workflow (`workflow_dispatch` with the older version) changes what a host runs.
 
 The public settings of an environment (domain, scheme, image owner) are not here: Ansible writes
 them on the host from `ansible/inventory/group_vars/cadenway.yml`.

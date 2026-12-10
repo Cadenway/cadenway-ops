@@ -27,11 +27,11 @@ staging or to production, is always a manual decision.
    an image not built from that commit (its `org.opencontainers.image.revision` label), and the
    deploy job checks the release, tag commit and image digest again after the approval. The release
    workflow refuses to overwrite a published version. Requests are ordered where they land: each
-   write to `cadenway-ops` carries a `Deploy-Run: <repository> <run number>` trailer, starts again
-   from `main` until its push lands, and refuses to land over a later run of the same service in the
-   same environment, so an earlier request never undoes a later one (a rollback included), whatever
-   the order of approvals. Several production requests can wait for approval at once; approve the
-   one you want.
+   deploy commits to `cadenway-ops` with a `Deploy-Run: <repository> <env> <run number>` trailer,
+   even when the environment already runs that version, starts again from `main` until its push
+   lands, and refuses to land after a later run of the same service in the same environment, so an
+   earlier request never undoes a later one (a rollback included), whatever the order of approvals.
+   Several production requests can wait for approval at once; approve the one you want.
 
    Release runs started before releases stopped deploying still hold the old deploy jobs, which read
    the environment secret `CADENWAY_DEPLOY_APP_PRIVATE_KEY`. Deploy reads `CADENWAY_DEPLOY_KEY`
@@ -83,6 +83,9 @@ The count lives in `/var/lib/cadenway-agent/<env>/migration-retries/<service>`, 
 The agent never lets lost state reset it: when it cannot save the count (full or read-only disk),
 the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
 last. Both are notified.
+
+Roll back only with the Deploy workflow, never by editing `versions.env`: the definitions pin
+the image digest, so a hand-edited version changes the tag but not the image hosts run.
 
 Rollback: first check that the older version is a safe target. Some services must never go below
 a given release once a switch has been on or a migration has run (see the rollback rules in
