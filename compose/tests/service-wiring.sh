@@ -147,6 +147,14 @@ grep -Ev '^FEDERATED_(LINK_|REAUTHENTICATION_)?CONTINUATION_URL=' "$WORK/.env" >
 echo 'FEDERATED_CONTINUATION_URL=' >>"$WORK/federated-off.env"
 docker compose --env-file "$MOUNT/federated-off.env" -f compose.yaml -f compose.local.yaml --profile full \
   config --format json >"$WORK/config-federated-off.json" 2>/dev/null
+# A fresh copy of .env.example with the federated sign-in disabled as documented: the sign-in, link
+# and re-authentication continuations all emptied, since each of the last two requires the first.
+sed -e 's/^FEDERATED_CONTINUATION_URL=.*/FEDERATED_CONTINUATION_URL=/' \
+  -e 's/^FEDERATED_LINK_CONTINUATION_URL=.*/FEDERATED_LINK_CONTINUATION_URL=/' \
+  -e 's/^FEDERATED_REAUTHENTICATION_CONTINUATION_URL=.*/FEDERATED_REAUTHENTICATION_CONTINUATION_URL=/' \
+  "$WORK/.env" >"$WORK/federated-disabled.env"
+docker compose --env-file "$MOUNT/federated-disabled.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-federated-disabled.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -170,6 +178,9 @@ const settledStack = JSON.parse(readFileSync('/work/config-settled.json', 'utf8'
 // federated sign-in turned off (an empty FEDERATED_CONTINUATION_URL).
 const federatedOnStack = JSON.parse(readFileSync('/work/config-federated-on.json', 'utf8')).services;
 const federatedOffStack = JSON.parse(readFileSync('/work/config-federated-off.json', 'utf8')).services;
+// A fresh .env.example copy with the three continuations emptied, the documented way to disable
+// the federated sign-in.
+const federatedDisabledStack = JSON.parse(readFileSync('/work/config-federated-disabled.json', 'utf8')).services;
 // The previous and the upgraded files with Billing usage, then the identity deletion, turned off.
 const withoutPrerequisite = (file, prerequisite) =>
   JSON.parse(readFileSync(`/work/config-${file}-no-${prerequisite}.json`, 'utf8')).services;
@@ -485,6 +496,11 @@ if (federatedOnStack['api-gateway'].environment.FEDERATED_CONTINUATION_URL !== '
 if (federatedOffStack['api-gateway'].environment.FEDERATED_CONTINUATION_URL !== '' ||
     reauthentication(federatedOffStack) !== '') {
   fail('a re-authentication continuation without the sign-in one');
+}
+const disabledGateway = federatedDisabledStack['api-gateway'].environment;
+if (['FEDERATED_CONTINUATION_URL', 'FEDERATED_LINK_CONTINUATION_URL', 'FEDERATED_REAUTHENTICATION_CONTINUATION_URL']
+  .some((variable) => disabledGateway[variable] !== '')) {
+  fail('the documented way to disable the federated sign-in leaves a continuation set');
 }
 if (services['identity-service'].environment.IDENTITY_SSO_REAUTHENTICATION_ENABLED !== 'false') fail('SSO re-authentication switch');
 // The broker grants the two e-mail durables, so their switch is on.

@@ -846,8 +846,11 @@ both from `PUBLIC_SCHEME` and `DOMAIN`, like the web application's origin in `AL
 they stay on an allowed origin when a workstation changes either. That origin carries no Traefik
 port, so a second stack on another port cannot complete a provider sign-in or a link
 ([development](development.md#local-setup)). When `FEDERATED_CONTINUATION_URL` is unset, the local
-Compose override builds it from the same origin. An explicit empty value disables provider sign-in.
-When `FEDERATED_LINK_CONTINUATION_URL` is unset or empty, linking answers 503.
+Compose override builds it from the same origin. An explicit empty value disables provider sign-in,
+and then `FEDERATED_LINK_CONTINUATION_URL` and `FEDERATED_REAUTHENTICATION_CONTINUATION_URL`
+([SSO re-authentication](#sso-re-authentication)) must be emptied too, since each requires the
+sign-in continuation and a fresh copy of `.env.example` sets both: the gateway otherwise refuses
+to start. When `FEDERATED_LINK_CONTINUATION_URL` is unset or empty, linking answers 503.
 
 identity-service reads no new variable: the providers come from `SOCIAL_SIGN_IN_CONFIG`
 ([social sign-in](#social-sign-in)). Its migrations `0016_sign_in_provider_links` and, from #54,
@@ -949,7 +952,9 @@ release can ship before the values exist. Locally `.env.example` builds the URL 
 continuation: a `compose/.env` that sets `FEDERATED_CONTINUATION_URL=` (federated sign-in off) and
 has no line for this one would otherwise get a re-authentication continuation without the sign-in
 one, and the gateway would refuse to start. A workstation whose `compose/.env` predates the line
-therefore keeps SSO re-authentication off until it adds the line. To turn it on locally, set both
+therefore keeps SSO re-authentication off until it adds the line. A fresh copy sets the line, so
+emptying `FEDERATED_CONTINUATION_URL` there means emptying this variable too
+([linked sign-in providers](#linked-sign-in-providers)). To turn it on locally, set both
 `FEDERATED_REAUTHENTICATION_CONTINUATION_URL` (the value of `.env.example`, with
 `FEDERATED_CONTINUATION_URL` set) and `IDENTITY_SSO_REAUTHENTICATION_ENABLED=true` in
 `compose/.env`. Like the other continuations it carries no Traefik port, since it must share the
