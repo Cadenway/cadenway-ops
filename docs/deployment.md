@@ -21,9 +21,16 @@ staging or to production, is always a manual decision.
    the definition into `environments/<env>/services/` and the version into
    `environments/<env>/versions.env` (`staging`, which local development runs too, or `prod`). Each
    environment runs its own copy: a staging deploy never changes what production runs. The deploy
-   job writes the commit the check resolved from the tag, never the tag again. Runs of one
-   environment, check included, go one at a time; in production, a newer run replaces one still
-   checking or waiting for its approval.
+   job writes the commit the check resolved from the tag, never the tag again. The check also refuses
+   an image not built from that commit (its `org.opencontainers.image.revision` label), and the
+   deploy job checks the release, tag commit and image digest again after the approval. The release
+   workflow refuses to overwrite a published version. Runs of one environment, check included, go
+   one at a time in dispatch order and none is cancelled: a production run waiting for its approval
+   holds the next one until a reviewer approves or rejects it.
+
+   Release runs started before releases stopped deploying still hold the old deploy jobs: never
+   re-run one of them, dispatch Deploy instead.
+
 4. On each host, the GitOps agent (`agent/cadenway-agent.sh`, a systemd timer every minute) fetches
    `main`, and for each environment it runs: decrypts the secrets into `/run`, refuses a commit that
    leaves a variable unset, brings the infrastructure up, then for each deployable whose fingerprint
