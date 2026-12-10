@@ -2,19 +2,42 @@
 
 [Documentation index](README.md) · [Architecture](architecture.md) · [Environments](../environments/README.md)
 
-## How a release reaches a server
+## Release and deployment are separate
+
+A release only builds and publishes an image; it deploys nothing. Deploying a released version, to
+staging or to production, is always a manual decision.
 
 1. A pull request merged on a service's `main` updates its release pull request (release-please).
-2. Merging the release pull request tags `vX.Y.Z`; the service's `release.yml` builds the image
-   `ghcr.io/<org>/cadenway-<service>:X.Y.Z` (linux/amd64) and calls its `deploy.yml`.
-3. `deploy.yml` checks the service's `deploy/compose.yaml` (only the keys, image, networks and
-   Traefik rules a Cadenway service needs: no volume, no privilege, no other domain), then commits to
-   `cadenway-ops` `main` with the deploy app: the definition into
-   `environments/staging/services/` (which local development runs too) and the version into
-   `environments/staging/versions.env`. After a reviewer approves the
-   `production` environment of the service, it writes `environments/prod/services/` and
-   `environments/prod/versions.env`. Each environment runs its own copy: a staging release never
-   changes what production runs.
+2. Merging the release pull request tags `vX.Y.Z` and creates the GitHub release; the service's
+   `release.yml` builds the image `ghcr.io/<org>/cadenway-<service>:X.Y.Z` (linux/amd64) and pushes
+   it to GHCR. Nothing else happens: no environment changes.
+3. To deploy, an operator runs the service's **Deploy** workflow by hand (Actions > Deploy > Run
+   workflow, from `main`) with two inputs: `version` (`X.Y.Z`, without the `v`) and `environment`
+   (`staging` or `production`). Its first job refuses a version that is not a published release of
+   the service, whose tag is missing or whose image is not on GHCR, and checks the release's
+   `deploy/compose.yaml` (only the keys, image, networks and Traefik rules a Cadenway service needs:
+   no volume, no privilege, no other domain). For `production`, a reviewer then approves the
+   `production` environment. The deploy job commits to `cadenway-ops` `main` with the deploy app:
+   the definition into `environments/<env>/services/` and the version into
+   `environments/<env>/versions.env` (`staging`, which local development runs too, or `prod`). Each
+   environment runs its own copy: a staging deploy never changes what production runs. The deploy
+   job writes the commit the check resolved from the tag, never the tag again, and pins the image of
+   the copied definition to the digest it checked (`…:${<SERVICE>_VERSION}@sha256:…`): hosts pull
+   exactly that image, even if the tag later moved, and `versions.env` keeps the bare version. The check also refuses
+   an image not built from that commit (its `org.opencontainers.image.revision` label), and the
+   deploy job checks the release, tag commit and image digest again after the approval. The release
+   workflow refuses to overwrite a published version. Requests are ordered where they land: each
+   deploy commits to `cadenway-ops` with a `Deploy-Run: <repository> <env> <run number>` trailer,
+   even when the environment already runs that version, starts again from `main` until its push
+   lands, and refuses to land after a later run of the same service in the same environment, so an
+   earlier request never undoes a later one (a rollback included), whatever the order of approvals.
+   Several production requests can wait for approval at once; approve the one you want.
+
+   Release runs started before releases stopped deploying still hold the old deploy jobs, which read
+   the environment secret `CADENWAY_DEPLOY_APP_PRIVATE_KEY`. Deploy reads `CADENWAY_DEPLOY_KEY`
+   instead: once `staging` and `production` hold only `CADENWAY_DEPLOY_KEY`, re-running an old job
+   fails without writing anything.
+
 4. On each host, the GitOps agent (`agent/cadenway-agent.sh`, a systemd timer every minute) fetches
    `main`, and for each environment it runs: decrypts the secrets into `/run`, refuses a commit that
    leaves a variable unset, brings the infrastructure up, then for each deployable whose fingerprint
@@ -61,9 +84,15 @@ The agent never lets lost state reset it: when it cannot save the count (full or
 the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
 last. Both are notified.
 
-Rollback: run the service's **Deploy** workflow by hand with the previous version. It writes the
-older definition and version through the same path, staging then production. A newer deploy replaces
-a production deploy still waiting for its approval.
+Roll back only with the Deploy workflow, never by editing `versions.env`: the definitions pin
+the image digest, so a hand-edited version changes the tag but not the image hosts run.
+
+Rollback: first check that the older version is a safe target. Some services must never go below
+a given release once a switch has been on or a migration has run (see the rollback rules in
+[service environment](service-environment.md)); when the target is below such a floor, roll forward
+instead. Then run the service's **Deploy** workflow by hand with that older released version and
+the environment to roll back (production still needs its approval). It writes the older definition
+and version through the same path; the other environment is left as it is.
 
 ## Topologies
 
@@ -120,13 +149,13 @@ a throwaway Ubuntu 24.04 container in CI.
 
 ## GitHub settings the workflows rely on
 
-| Where                                 | Setting                                                                                                   |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Organization variables                | `CADENWAY_DEPLOY_APP_CLIENT_ID`                                                                           |
-| Each service repository, environments | `release`, `staging`, `production`, each limited to the `main` branch; required reviewers on `production` |
-| The same three environments           | the environment secret `CADENWAY_DEPLOY_APP_PRIVATE_KEY`; never an organization or repository secret      |
-| `cadenway-ops` `main` rules           | the deploy app may push (bypass), everyone else goes through a pull request                               |
-| GHCR packages                         | public, or `GHCR_PULL_USER` and `GHCR_PULL_TOKEN` in the environment's secrets                            |
+| Where                                 | Setting                                                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization variables                | `CADENWAY_DEPLOY_APP_CLIENT_ID`                                                                                                                                     |
+| Each service repository, environments | `release`, `staging`, `production`, each limited to the `main` branch; required reviewers on `production`                                                           |
+| The same three environments           | the deploy app key, never an organization or repository secret: `CADENWAY_DEPLOY_APP_PRIVATE_KEY` in `release`, `CADENWAY_DEPLOY_KEY` in `staging` and `production` |
+| `cadenway-ops` `main` rules           | the deploy app may push (bypass), everyone else goes through a pull request                                                                                         |
+| GHCR packages                         | public, or `GHCR_PULL_USER` and `GHCR_PULL_TOKEN` in the environment's secrets                                                                                      |
 
 Limited to `main`, the environments keep the app key out of any workflow run from a pull request
 branch: the key writes the desired state of every host.
