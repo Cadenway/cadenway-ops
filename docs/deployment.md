@@ -24,9 +24,12 @@ staging or to production, is always a manual decision.
    job writes the commit the check resolved from the tag, never the tag again. The check also refuses
    an image not built from that commit (its `org.opencontainers.image.revision` label), and the
    deploy job checks the release, tag commit and image digest again after the approval. The release
-   workflow refuses to overwrite a published version. Runs of one environment, check included, go
-   one at a time in dispatch order and none is cancelled: a production run waiting for its approval
-   holds the next one until a reviewer approves or rejects it.
+   workflow refuses to overwrite a published version. Only a request whose check passed enters the
+   environment's queue, so a mistyped one cannot drop a queued rollback; deploys of one environment
+   run one at a time and none is cancelled, and a production deploy waiting for its approval holds
+   the next one until a reviewer approves or rejects it. Before writing, a deploy refuses to run
+   when a later request for the same environment exists, so an earlier request never deploys after
+   it.
 
    Release runs started before releases stopped deploying still hold the old deploy jobs: never
    re-run one of them, dispatch Deploy instead.
