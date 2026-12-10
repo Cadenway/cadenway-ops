@@ -3,7 +3,7 @@
 # environments/<env>/services/realtime-gateway.yaml for the environment it deploys to.
 #
 # Exposed through Traefik on realtime.<domain> only: it joins `edge` (what Traefik serves) and
-# `internal` (Redis and the broker). No port is published; Traefik reaches the container on `edge`.
+# `internal` (Redis, the broker and services). No port is published.
 services:
   realtime-gateway:
     image: ghcr.io/${GHCR_OWNER}/cadenway-realtime-gateway:${REALTIME_GATEWAY_VERSION}
@@ -21,9 +21,18 @@ services:
       INTERNAL_TOKEN_ISSUER: realtime-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${REALTIME_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
       IDENTITY_SERVICE_URL: ${IDENTITY_SERVICE_URL}
+      ORGANIZATION_SERVICE_URL: ${ORGANIZATION_SERVICE_URL:-http://organization-service:3011}
       TASK_SERVICE_URL: ${TASK_SERVICE_URL}
       # The broker, read by @cadenway/nest-messaging: readiness answers 503 while it does not answer.
       NATS_URL: ${NATS_URL}
+      REALTIME_GIT_RELAYS_ENABLED: ${REALTIME_GIT_RELAYS_ENABLED:-false}
+      REALTIME_PERSONAL_NOTICES_ENABLED: ${REALTIME_PERSONAL_NOTICES_ENABLED:-false}
+      REALTIME_STATUS_MESSAGE_RELAYS_ENABLED: ${REALTIME_STATUS_MESSAGE_RELAYS_ENABLED:-false}
+      REALTIME_OWNERSHIP_TRANSFERS_ENABLED: ${REALTIME_OWNERSHIP_TRANSFERS_ENABLED:-false}
+      REALTIME_PAGED_RECIPIENTS_ENABLED: ${REALTIME_PAGED_RECIPIENTS_ENABLED:-false}
+      # Reads GET /internal/v1/deleted-organizations of ORGANIZATION_SERVICE_URL with the private key
+      # above; enable once every replica runs the release that brings it.
+      REALTIME_ORGANIZATION_DELETION_ENABLED: ${REALTIME_ORGANIZATION_DELETION_ENABLED:-false}
       NATS_USER: realtime-gateway
       NATS_PASSWORD: ${REALTIME_GATEWAY_NATS_PASSWORD}
     networks:
@@ -36,6 +45,14 @@ services:
       - traefik.docker.network=cadenway-edge-${ENVIRONMENT:-local}
       - traefik.http.routers.realtime-gateway-${ENVIRONMENT:-local}.rule=Host(`realtime.${DOMAIN}`)
       - traefik.http.services.realtime-gateway-${ENVIRONMENT:-local}.loadbalancer.server.port=3001
+      # Engine.IO polling keeps its session on one instance. Browsers must send credentials on
+      # cross-origin polling requests so this host-only cookie returns to realtime.<domain>.
+      # In HTTPS acceptance with two replicas, force polling and check successive requests keep
+      # the same session, then stop its replica and verify a fresh ticket reconnects to the other.
+      - traefik.http.services.realtime-gateway-${ENVIRONMENT:-local}.loadbalancer.sticky.cookie.name=cadenway_realtime_route
+      - traefik.http.services.realtime-gateway-${ENVIRONMENT:-local}.loadbalancer.sticky.cookie.secure=true
+      - traefik.http.services.realtime-gateway-${ENVIRONMENT:-local}.loadbalancer.sticky.cookie.httponly=true
+      - traefik.http.services.realtime-gateway-${ENVIRONMENT:-local}.loadbalancer.sticky.cookie.samesite=lax
     healthcheck:
       test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3001/health/ready']
       interval: 10s
