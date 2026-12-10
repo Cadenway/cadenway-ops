@@ -20,9 +20,10 @@ staging or to production, is always a manual decision.
    `production` environment. The deploy job commits to `cadenway-ops` `main` with the deploy app:
    the definition into `environments/<env>/services/` and the version into
    `environments/<env>/versions.env` (`staging`, which local development runs too, or `prod`). Each
-   environment runs its own copy: a staging deploy never changes what production runs. Deploys of
-   one environment run one at a time; in production, a newer run replaces one still waiting for its
-   approval.
+   environment runs its own copy: a staging deploy never changes what production runs. The deploy
+   job writes the commit the check resolved from the tag, never the tag again. Runs of one
+   environment, check included, go one at a time; in production, a newer run replaces one still
+   checking or waiting for its approval.
 4. On each host, the GitOps agent (`agent/cadenway-agent.sh`, a systemd timer every minute) fetches
    `main`, and for each environment it runs: decrypts the secrets into `/run`, refuses a commit that
    leaves a variable unset, brings the infrastructure up, then for each deployable whose fingerprint
@@ -69,9 +70,12 @@ The agent never lets lost state reset it: when it cannot save the count (full or
 the commit fails at once, and a record it cannot read counts as exhausted, so the next attempt is the
 last. Both are notified.
 
-Rollback: run the service's **Deploy** workflow by hand with an older released version and the
-environment to roll back (production still needs its approval). It writes the older definition and
-version through the same path; the other environment is left as it is.
+Rollback: first check that the older version is a safe target. Some services must never go below
+a given release once a switch has been on or a migration has run (see the rollback rules in
+[service environment](service-environment.md)); when the target is below such a floor, roll forward
+instead. Then run the service's **Deploy** workflow by hand with that older released version and
+the environment to roll back (production still needs its approval). It writes the older definition
+and version through the same path; the other environment is left as it is.
 
 ## Topologies
 
