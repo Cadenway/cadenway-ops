@@ -26,14 +26,17 @@ staging or to production, is always a manual decision.
    exactly that image, even if the tag later moved, and `versions.env` keeps the bare version. The check also refuses
    an image not built from that commit (its `org.opencontainers.image.revision` label), and the
    deploy job checks the release, tag commit and image digest again after the approval. The release
-   workflow refuses to overwrite a published version. Requests of one environment are ordered by run
-   number: before writing, a deploy waits for later requests still checking and refuses to run when
-   a later one passed its check, so an earlier request never deploys after it, and a mistyped one
-   never blocks a rollback. Writes never interleave: each starts again from `main` until its push
-   lands. Several production requests can wait for approval at once; approve the one you want.
+   workflow refuses to overwrite a published version. Requests are ordered where they land: each
+   write to `cadenway-ops` carries a `Deploy-Run: <repository> <run number>` trailer, starts again
+   from `main` until its push lands, and refuses to land over a later run of the same service in the
+   same environment, so an earlier request never undoes a later one (a rollback included), whatever
+   the order of approvals. Several production requests can wait for approval at once; approve the
+   one you want.
 
-   Release runs started before releases stopped deploying still hold the old deploy jobs: never
-   re-run one of them, dispatch Deploy instead.
+   Release runs started before releases stopped deploying still hold the old deploy jobs, which read
+   the environment secret `CADENWAY_DEPLOY_APP_PRIVATE_KEY`. Deploy reads `CADENWAY_DEPLOY_KEY`
+   instead: once `staging` and `production` hold only `CADENWAY_DEPLOY_KEY`, re-running an old job
+   fails without writing anything.
 
 4. On each host, the GitOps agent (`agent/cadenway-agent.sh`, a systemd timer every minute) fetches
    `main`, and for each environment it runs: decrypts the secrets into `/run`, refuses a commit that
@@ -143,13 +146,13 @@ a throwaway Ubuntu 24.04 container in CI.
 
 ## GitHub settings the workflows rely on
 
-| Where                                 | Setting                                                                                                   |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Organization variables                | `CADENWAY_DEPLOY_APP_CLIENT_ID`                                                                           |
-| Each service repository, environments | `release`, `staging`, `production`, each limited to the `main` branch; required reviewers on `production` |
-| The same three environments           | the environment secret `CADENWAY_DEPLOY_APP_PRIVATE_KEY`; never an organization or repository secret      |
-| `cadenway-ops` `main` rules           | the deploy app may push (bypass), everyone else goes through a pull request                               |
-| GHCR packages                         | public, or `GHCR_PULL_USER` and `GHCR_PULL_TOKEN` in the environment's secrets                            |
+| Where                                 | Setting                                                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization variables                | `CADENWAY_DEPLOY_APP_CLIENT_ID`                                                                                                                                     |
+| Each service repository, environments | `release`, `staging`, `production`, each limited to the `main` branch; required reviewers on `production`                                                           |
+| The same three environments           | the deploy app key, never an organization or repository secret: `CADENWAY_DEPLOY_APP_PRIVATE_KEY` in `release`, `CADENWAY_DEPLOY_KEY` in `staging` and `production` |
+| `cadenway-ops` `main` rules           | the deploy app may push (bypass), everyone else goes through a pull request                                                                                         |
+| GHCR packages                         | public, or `GHCR_PULL_USER` and `GHCR_PULL_TOKEN` in the environment's secrets                                                                                      |
 
 Limited to `main`, the environments keep the app key out of any workflow run from a pull request
 branch: the key writes the desired state of every host.
