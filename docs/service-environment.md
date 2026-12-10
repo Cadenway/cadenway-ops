@@ -931,10 +931,10 @@ migration `0021` only expands the schema) and answers the shared SAML callback w
 `POST /v1/auth/reauthentication/sso/finish` and sends such a receipt to the re-authentication
 continuation of the web application (Cadenway/cadenway-api-gateway#90). No broker grant is needed.
 
-| Variable                                      | Read by          | Definition default | Locally                                                        | Starts                                                                                                                                                     |
-| --------------------------------------------- | ---------------- | ------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FEDERATED_REAUTHENTICATION_CONTINUATION_URL` | API gateway      | empty              | `http://app.cadenway.localhost/auth/reauthentication/continue` | Where the browser lands after re-authenticating at the SSO; empty, the start answers `503 upstream.unavailable` and a re-authentication receipt is refused |
-| `IDENTITY_SSO_REAUTHENTICATION_ENABLED`       | identity-service | `false`            | `false`                                                        | Offers the `sso` method to SSO-only accounts in `auth.reauthentication-required`; off, they keep the e-mail methods                                        |
+| Variable                                      | Read by          | Definition default | Locally                                                                                   | Starts                                                                                                                                                     |
+| --------------------------------------------- | ---------------- | ------------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FEDERATED_REAUTHENTICATION_CONTINUATION_URL` | API gateway      | empty              | empty; `.env.example` sets `http://app.cadenway.localhost/auth/reauthentication/continue` | Where the browser lands after re-authenticating at the SSO; empty, the start answers `503 upstream.unavailable` and a re-authentication receipt is refused |
+| `IDENTITY_SSO_REAUTHENTICATION_ENABLED`       | identity-service | `false`            | `false`                                                                                   | Offers the `sso` method to SSO-only accounts in `auth.reauthentication-required`; off, they keep the e-mail methods                                        |
 
 The gateway validates the URL at start-up like the other continuations
 ([linked sign-in providers](#linked-sign-in-providers)): exactly
@@ -944,8 +944,15 @@ production it is `https://app.<domain>/auth/reauthentication/continue`. The oper
 the switch, in `secrets.sops.env` beside the other continuations: the gateway and identity-service
 definitions their deploy workflows copy declare both with an empty or `false` default, so either
 release can ship before the values exist. Locally `.env.example` builds the URL from
-`PUBLIC_SCHEME` and `DOMAIN`, and `compose.local.yaml` builds the same value when `compose/.env`
-lacks the line. Like the other continuations it carries no Traefik port, since it must share the
+`PUBLIC_SCHEME` and `DOMAIN`, so a fresh `compose/.env` copy sets it beside
+`FEDERATED_CONTINUATION_URL`. `compose.local.yaml` defaults it to empty, unlike the sign-in
+continuation: a `compose/.env` that sets `FEDERATED_CONTINUATION_URL=` (federated sign-in off) and
+has no line for this one would otherwise get a re-authentication continuation without the sign-in
+one, and the gateway would refuse to start. A workstation whose `compose/.env` predates the line
+therefore keeps SSO re-authentication off until it adds the line. To turn it on locally, set both
+`FEDERATED_REAUTHENTICATION_CONTINUATION_URL` (the value of `.env.example`, with
+`FEDERATED_CONTINUATION_URL` set) and `IDENTITY_SSO_REAUTHENTICATION_ENABLED=true` in
+`compose/.env`. Like the other continuations it carries no Traefik port, since it must share the
 origin of the sign-in continuation and of `ALLOWED_ORIGINS`. The local switch stays off until the
 web application serves the continuation.
 

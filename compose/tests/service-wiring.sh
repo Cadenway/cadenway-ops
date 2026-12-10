@@ -136,6 +136,17 @@ for file in previous upgraded; do
       --profile full config --format json >"$WORK/config-$file-no-$prerequisite.json" 2>/dev/null
   done
 done
+# A compose/.env that predates the SSO re-authentication line, then the same file with the federated
+# sign-in turned off, as docs/service-environment.md#linked-sign-in-providers documents
+# (FEDERATED_CONTINUATION_URL= empty): the gateway refuses a re-authentication continuation without
+# the sign-in one, so neither file may give it one.
+grep -v '^FEDERATED_REAUTHENTICATION_CONTINUATION_URL=' "$WORK/.env" >"$WORK/federated-on.env"
+docker compose --env-file "$MOUNT/federated-on.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-federated-on.json" 2>/dev/null
+grep -Ev '^FEDERATED_(LINK_|REAUTHENTICATION_)?CONTINUATION_URL=' "$WORK/.env" >"$WORK/federated-off.env"
+echo 'FEDERATED_CONTINUATION_URL=' >>"$WORK/federated-off.env"
+docker compose --env-file "$MOUNT/federated-off.env" -f compose.yaml -f compose.local.yaml --profile full \
+  config --format json >"$WORK/config-federated-off.json" 2>/dev/null
 OUT=$(grep -E 'INTERNAL_TOKEN|_SERVICE_URL|SMTP_|MAIL_FROM|STORAGE_S3_|MEILI_' "$WORK/warnings" || true)
 check 'no variable of the wiring is left unset' '[[ -z $OUT ]]'
 OUT=$(node_run --input-type=module - <<'JS'
@@ -155,6 +166,10 @@ const coupledStack = JSON.parse(readFileSync('/work/config-coupled.json', 'utf8'
 const previousStack = JSON.parse(readFileSync('/work/config-previous.json', 'utf8')).services;
 const upgradedStack = JSON.parse(readFileSync('/work/config-upgraded.json', 'utf8')).services;
 const settledStack = JSON.parse(readFileSync('/work/config-settled.json', 'utf8')).services;
+// The stack from a compose/.env without the SSO re-authentication line, then also with the
+// federated sign-in turned off (an empty FEDERATED_CONTINUATION_URL).
+const federatedOnStack = JSON.parse(readFileSync('/work/config-federated-on.json', 'utf8')).services;
+const federatedOffStack = JSON.parse(readFileSync('/work/config-federated-off.json', 'utf8')).services;
 // The previous and the upgraded files with Billing usage, then the identity deletion, turned off.
 const withoutPrerequisite = (file, prerequisite) =>
   JSON.parse(readFileSync(`/work/config-${file}-no-${prerequisite}.json`, 'utf8')).services;
@@ -454,6 +469,24 @@ if (continuations(domainStack) !== onOrigin('https://app.example.test')) {
 if (continuations(portedStack) !== onOrigin('http://app.cadenway.localhost')) {
   fail('federated continuations on another Traefik port');
 }
+// SSO re-authentication (docs/service-environment.md#sso-re-authentication): .env.example sets the
+// continuation on the origin of the sign-in one, which the gateway requires, and the identity
+// switch stays off. Compose gives the continuation no default, so a compose/.env without the line,
+// or with the federated sign-in turned off, leaves it empty and the gateway starts.
+const reauthentication = (stack) => stack['api-gateway'].environment.FEDERATED_REAUTHENTICATION_CONTINUATION_URL;
+if (reauthentication(services) !== 'http://app.cadenway.localhost/auth/reauthentication/continue') fail('re-authentication continuation');
+if (reauthentication(domainStack) !== 'https://app.example.test/auth/reauthentication/continue') {
+  fail('re-authentication continuation on another domain and scheme');
+}
+if (reauthentication(federatedOnStack) !== '') fail('re-authentication continuation defaults to a value');
+if (federatedOnStack['api-gateway'].environment.FEDERATED_CONTINUATION_URL !== 'http://app.cadenway.localhost/auth/federated/continue') {
+  fail('the sign-in continuation without the re-authentication line');
+}
+if (federatedOffStack['api-gateway'].environment.FEDERATED_CONTINUATION_URL !== '' ||
+    reauthentication(federatedOffStack) !== '') {
+  fail('a re-authentication continuation without the sign-in one');
+}
+if (services['identity-service'].environment.IDENTITY_SSO_REAUTHENTICATION_ENABLED !== 'false') fail('SSO re-authentication switch');
 // The broker grants the two e-mail durables, so their switch is on.
 if (services['notification-service'].environment.SIGN_IN_PROVIDER_EMAILS_ENABLED !== 'true') fail('sign-in provider e-mails');
 if (services['billing-service'].environment.BILLING_STRIPE_WEBHOOK_MODE !== 'test') fail('Stripe mode');
