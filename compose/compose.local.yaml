@@ -193,6 +193,12 @@ services:
       # the gateway refuses to start without FEDERATED_CONTINUATION_URL on the same origin
       # (docs/service-environment.md#linked-sign-in-providers).
       FEDERATED_LINK_CONTINUATION_URL: ${FEDERATED_LINK_CONTINUATION_URL:-}
+      # Where the browser lands after re-authenticating at the company SSO; empty by default, so the
+      # SSO re-authentication answers 503. Set, the gateway refuses to start without
+      # FEDERATED_CONTINUATION_URL on the same origin, so a compose/.env that leaves the sign-in
+      # continuation empty must not get a default here; compose/.env.example sets both
+      # (docs/service-environment.md#sso-re-authentication).
+      FEDERATED_REAUTHENTICATION_CONTINUATION_URL: ${FEDERATED_REAUTHENTICATION_CONTINUATION_URL:-}
       INTERNAL_TOKEN_ISSUER: api-gateway
       INTERNAL_TOKEN_PRIVATE_JWK: ${API_GATEWAY_INTERNAL_TOKEN_PRIVATE_JWK}
       # The finished features are on locally (docs/development.md#local-feature-switches); a
@@ -292,6 +298,10 @@ services:
       # The OAuth sign-in providers, as in the service's definition; empty, every one stays off
       # (docs/service-environment.md#social-sign-in).
       SOCIAL_SIGN_IN_CONFIG: ${SOCIAL_SIGN_IN_CONFIG:-}
+      # Off by default: an SSO-only account confirms sensitive actions at its identity provider only
+      # once the web application serves /auth/reauthentication/continue and the gateway built from
+      # the sources reads the receipt's purpose (docs/service-environment.md#sso-re-authentication).
+      IDENTITY_SSO_REAUTHENTICATION_ENABLED: ${IDENTITY_SSO_REAUTHENTICATION_ENABLED:-false}
       INTERNAL_TOKEN_AUDIENCE: identity-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}],
