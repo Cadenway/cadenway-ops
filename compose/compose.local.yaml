@@ -716,6 +716,12 @@ services:
   website:
     profiles: [full]
     labels: *edge
+    environment:
+      # The local web application, which the sign-in links open. The website's own definition builds
+      # the same address; it is repeated here, like the backends' variables above, so a build from
+      # the sources works before the staging definition carries it. It follows TRAEFIK_HTTP_PORT, as
+      # a second stack on another port has its own web application.
+      WEBAPP_ORIGIN: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
     build:
       context: ../../cadenway-website
       secrets: [npmrc]
