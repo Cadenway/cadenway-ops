@@ -7,12 +7,33 @@
 # documents every variable below in docs/service-environment.md. A variable added here must exist
 # on the host before the release that reads it: the GitOps agent refuses a commit leaving one unset.
 #
-# INTERNAL_TOKEN_TRUSTED_ISSUERS lists who may call this service: the API gateway only. The folded
-# scalar gives the service one line of JSON.
+# INTERNAL_TOKEN_TRUSTED_ISSUERS supplies the Gateway trust list as one line of JSON. Search and
+# Billing exports opt in through their public issuer keys and their separate Storage cursor keys
+# shared by replicas. These settings can be empty during a staged rollout.
+#
+# STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED schedules the recovery of missed Billing snapshots
+# through getBillingEntitlementInternal; once true, STORAGE_BILLING_SERVICE_URL and the secret
+# STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK (the storage-service issuer key, whose public half
+# Billing trusts) are required. Empty while it stays false.
+#
+# STORAGE_ORGANIZATION_DELETION_ENABLED consumes the deletion events of organization-service, erases
+# the organizations deleted for good and recovers missed deletions through
+# listDeletedOrganizationsInternal; once true, STORAGE_ORGANIZATION_SERVICE_URL and the secret
+# STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK (whose public half organization-service trusts for the
+# issuer storage-service) are required, and the broker grants the three storage-service durables of
+# the deletion events. Empty while it stays false.
+#
+# STORAGE_IMPORTS_ENABLED serves the import sources (signed transfer for the gateway, read and
+# deletion for task-service); TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS is the public key of the
+# task-service issuer, required once it is true. Before it is true, grant the erasure permissions of
+# .env.example on the import-sources/* prefix: signings answer 503 until s3:GetBucketVersioning (and,
+# on a versioned bucket, s3:ListBucketVersions) succeeds. Their cleanup runs whenever object storage
+# is set.
 #
 # The S3_* variables are the object storage of the attachments, each from STORAGE_S3_* in
 # cadenway-ops. S3_ENDPOINT is where the service reaches it; S3_PUBLIC_ENDPOINT is the host the
-# browser follows in a signed URL. Nothing reads them until the first module stores a file.
+# browser follows in a signed URL. STORAGE_UPLOAD_RECEIPT_KEYS is the separate versioned keyring
+# used to encrypt upload receipts. Provision it in cadenway-ops before enabling object storage.
 #
 # MIGRATION_DATABASE_URL is deliberately absent: the GitOps agent of cadenway-ops hands the
 # migrator's URL to the one-off migration container only (docs/database.md there), so the running
@@ -30,6 +51,19 @@ services:
       INTERNAL_TOKEN_AUDIENCE: storage-service
       INTERNAL_TOKEN_TRUSTED_ISSUERS: >-
         {"api-gateway": [${API_GATEWAY_INTERNAL_TOKEN_PUBLIC_JWKS}]}
+      SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${SEARCH_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      SEARCH_PROJECTION_CURSOR_SECRET: ${STORAGE_SEARCH_PROJECTION_CURSOR_SECRET:-}
+      BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${BILLING_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      BILLING_PROJECTION_CURSOR_SECRET: ${STORAGE_BILLING_PROJECTION_CURSOR_SECRET:-}
+      STORAGE_BYTE_QUOTA_ENABLED: ${STORAGE_BYTE_QUOTA_ENABLED:-false}
+      STORAGE_BILLING_ENTITLEMENTS_ENABLED: ${STORAGE_BILLING_ENTITLEMENTS_ENABLED:-false}
+      STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED: ${STORAGE_ENTITLEMENT_RECONCILIATION_ENABLED:-false}
+      BILLING_SERVICE_URL: ${STORAGE_BILLING_SERVICE_URL:-}
+      STORAGE_ORGANIZATION_DELETION_ENABLED: ${STORAGE_ORGANIZATION_DELETION_ENABLED:-false}
+      ORGANIZATION_SERVICE_URL: ${STORAGE_ORGANIZATION_SERVICE_URL:-}
+      STORAGE_IMPORTS_ENABLED: ${STORAGE_IMPORTS_ENABLED:-false}
+      TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS: ${TASK_SERVICE_INTERNAL_TOKEN_PUBLIC_JWKS:-}
+      STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK: ${STORAGE_SERVICE_INTERNAL_TOKEN_PRIVATE_JWK:-}
       S3_ENDPOINT: ${STORAGE_S3_ENDPOINT}
       S3_PUBLIC_ENDPOINT: ${STORAGE_S3_PUBLIC_ENDPOINT}
       S3_REGION: ${STORAGE_S3_REGION}
@@ -37,6 +71,9 @@ services:
       S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID}
       S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY}
       S3_FORCE_PATH_STYLE: ${STORAGE_S3_FORCE_PATH_STYLE}
+      S3_ERASE_TRANSIENT_VERSIONS: ${STORAGE_S3_ERASE_TRANSIENT_VERSIONS:-false}
+      STORAGE_UPLOAD_TRANSFER_MODE: presigned-post
+      STORAGE_UPLOAD_RECEIPT_KEYS: ${STORAGE_UPLOAD_RECEIPT_KEYS}
     networks:
       - internal
     healthcheck:
