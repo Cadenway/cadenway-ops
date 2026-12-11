@@ -11,15 +11,17 @@
 # once its attempts run out; one that exits with 1 fails at once. A retry that cannot be saved fails,
 # a corrupt retry record counts as exhausted, and retry settings with a leading zero are refused.
 # The desktop update manifest is published only once its commit is recorded as applied, kept
-# through a failed or retried commit, refused once when it is not one valid manifest (the backends,
-# a rollback included, still applied), withdrawn with the file, published again by the next tick
-# when a run stopped before, and never published when the applied record cannot be written. The
-# feed is out of the model without its profile and reads its own checkout, never the backends'
-# worktree; one that does not start is said once and finished from the applied commit even while a
-# newer commit is retried, after the backends of every environment of the host; a first container
-# cut off by the budget goes; a stopped leftover candidate is never promoted; a new definition that
-# does not turn healthy leaves the serving container in place; a definition without the feed
-# removes it.
+# through a failed or retried commit, refused and said once when it is not one valid manifest (the
+# backends, a rollback included, still applied), withdrawn with the file, published again by the
+# next tick when a run stopped before, never published when the applied record cannot be written,
+# and brought back by going back to an older commit. The feed is a Compose project of its own, out
+# of the backends' model: a definition that does not load holds back no backend. It reads its own
+# checkout, never the backends' worktree; one that does not start is said once and finished from
+# the applied commit even while a newer commit is retried, after the backends of every environment
+# of the host; a first container cut off by the budget goes; a stopped leftover candidate is never
+# promoted; a new definition that does not turn healthy leaves the serving container in place; new
+# host settings bring it up again; a docker call that hangs ends at the bounds of the attempt and
+# its cleanup and releases the lock; a definition without the feed removes it.
 #
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/agent:/agent:ro" \
 #     docker:28.5.2-cli sh -c "apk add --no-cache bash >/dev/null && bash /agent/tests/e2e.sh"
@@ -609,19 +611,20 @@ STATE=/var/lib/cadenway-agent/test
 # beside the daemon), so the published file is checked where the agent writes it. It turns healthy
 # once the file its definition names exists in a volume: a failure that clears without a new
 # commit, and a definition whose new container never turns healthy. A second argument holds the
-# container in `starting` that long.
+# container in `starting` that long. Its label carries the DOMAIN of the host settings.
 readonly FEED_GATE=cadenway-test-feed-gate
 docker volume create "$FEED_GATE" >/dev/null
 feed_gate() { docker run --rm -v "$FEED_GATE:/gate" busybox:1.37.0 touch "/gate/$1"; }
 write_feed() {
-  cat >$R/compose/feed.yaml <<EOF
+  cat >$R/compose/updates.yaml <<EOF2
 services:
   desktop-updates:
-    profiles: [desktop-feed]
     image: busybox:1.37.0
     command: ['sleep', 'infinity']
     environment:
       FEED_READY: $1
+    labels:
+      test.domain: \${DOMAIN:-none}
     healthcheck: { test: ['CMD', 'test', '-e', '/gate/$1'], interval: 2s, retries: 2, start_period: ${2:-1s} }
     volumes:
       - feed-gate:/gate
@@ -632,7 +635,7 @@ volumes:
     external: true
 networks:
   internal: {}
-EOF
+EOF2
 }
 manifest() {
   mkdir -p $R/environments/test/desktop
@@ -643,37 +646,41 @@ release() {
 }
 here() { git -C "$R" rev-parse HEAD; }
 feed_is() { [[ $(cat "$STATE"/feed 2>/dev/null) == "$1" ]]; }
-# Feed containers in any state, and the FEED_READY of the one that runs.
-all_feeds() { docker ps -a --filter label=com.docker.compose.project=cadenway-test --filter label=com.docker.compose.service=desktop-updates --format '{{.ID}}'; }
-feed_ready() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(containers desktop-updates | cut -d' ' -f1)" | sed -n 's/^FEED_READY=//p'; }
-# The commit at HEAD is applied, its manifest refused, and the version served is still the given one.
-refused() { head_is applied && [[ $(cat "$STATE"/feed-refused 2>/dev/null) == $(here) ]] && ! feed_is "$(here)" && [[ $(jq -r .version "$FEED") == "$1" ]]; }
+served() { [[ $(jq -r .version "$FEED" 2>/dev/null) == "$1" ]]; }
+# Feed containers (the project cadenway-test-desktop) running, in any state, and the FEED_READY and
+# domain label of the one that runs.
+feeds() { docker ps --filter label=com.docker.compose.project=cadenway-test-desktop --format '{{.ID}}'; }
+all_feeds() { docker ps -a --filter label=com.docker.compose.project=cadenway-test-desktop --format '{{.ID}}'; }
+feed_ready() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(feeds)" | sed -n 's/^FEED_READY=//p'; }
+feed_domain() { docker inspect --format '{{index .Config.Labels "test.domain"}}' "$(feeds)"; }
+# The commit at HEAD is applied, its manifest refused (not served) and the feed done otherwise.
+refused() { head_is applied && [[ $(cat "$STATE"/feed-refused 2>/dev/null) == $(here) ]] && feed_is "$(here)" && served "$1"; }
 # The published nginx configuration of the commit at HEAD, named by the SHA-256 of its content.
 conf_of() { printf '/opt/cadenway/published/test/nginx/%s.conf\n' "$(sha256sum $R/compose/updates/nginx.conf | cut -d' ' -f1)"; }
+lock_free() { flock -n /run/lock/cadenway-agent.lock true; }
 write_feed ok
 mkdir -p $R/compose/updates
 echo 'server { listen 8080; }' >$R/compose/updates/nginx.conf
-echo '  - feed.yaml' >>$R/compose/compose.yaml
-check 'an agent without the profile does not see the feed' '! docker compose -f $R/compose/compose.yaml config --services 2>/dev/null | grep -qxF desktop-updates'
+check 'the feed is not in the backends model' '! docker compose -f $R/compose/compose.yaml config --services 2>/dev/null | grep -qxF desktop-updates'
 release 1.0.0
 write_web true third
 commit 'release desktop 1.0.0 with a feed that does not start yet'
 run_agent
 check 'the backends are applied' 'head_is applied && [[ $(docker exec "$(web | cut -d" " -f1)" cat /srv/config.txt) == third ]]'
-check 'the manifest is published' '[[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+check 'the manifest is published' 'served 1.0.0'
 check 'the nginx configuration is published under its hash' '[[ -f $(conf_of) ]]'
 check 'the feed failure is said' '[[ $RESULT == 0 && $OUT == *"update feed did not come up"* ]] && ! feed_is "$(here)"'
 check 'the feed comes after the backends' '[[ $OUT == *"applied in"*"update feed did not come up"* ]]'
 check 'an unhealthy first feed container goes' '[[ -z $(all_feeds) ]]'
 check 'the feed reads its own checkout of the applied commit' '[[ $(git -C /opt/cadenway/feeds/test rev-parse HEAD) == $(here) ]]'
 run_agent
-check 'tried again on the next tick, said once' '[[ $OUT == *"is not up; trying again"* && $OUT != *"did not come up"* ]] && ! feed_is "$(here)"'
-# A first container still starting when the budget of the attempt runs out: its removal has a bound
-# of its own, so it still runs.
+check 'tried again on the next tick, said once' '[[ $OUT == *"is not done; trying again"* && $OUT != *"did not come up"* ]] && ! feed_is "$(here)"'
+# A first container still starting when the budget of the attempt runs out: the cleanup after the
+# attempt removes it.
 write_feed ok 120s
 commit 'a feed whose first container is still starting when its budget runs out'
 CADENWAY_FEED_TIMEOUT=15 run_agent
-check 'a first container cut off by the budget goes' 'head_is applied && ! feed_is "$(here)" && [[ -z $(all_feeds) ]]'
+check 'a first container cut off by the budget goes' 'head_is applied && ! feed_is "$(here)" && [[ -z $(all_feeds) && $OUT == *"is not up within 15 s"* ]]'
 write_feed ok
 commit 'the feed back to its definition'
 FIRST_FEED=$(here)
@@ -682,12 +689,12 @@ release 1.1.0
 versions 1.37.0 0.0.0-does-not-exist
 commit 'release desktop 1.1.0 with a backend that cannot be pulled'
 run_agent
-check 'a commit being retried publishes nothing' 'head_is retrying && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
-check 'the unfinished feed comes after the backends of the newer commit' '[[ $OUT == *"not fully applied"*"is not up; trying again"* ]]'
+check 'a commit being retried publishes nothing' 'head_is retrying && served 1.0.0'
+check 'the unfinished feed comes after the backends of the newer commit' '[[ $OUT == *"not fully applied"*"is not done; trying again"* ]]'
 check 'the backends worktree stays at the commit being retried' '[[ $(git -C /opt/cadenway/envs/test rev-parse HEAD) == $(here) ]]'
 feed_gate ok
 run_agent
-check 'the feed of the applied commit finishes while a newer one is retried' 'head_is retrying && feed_is "$FIRST_FEED" && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+check 'the feed of the applied commit finishes while a newer one is retried' 'head_is retrying && feed_is "$FIRST_FEED" && served 1.0.0 && [[ $(feeds | wc -l) == 1 ]]'
 check 'from its own checkout, the backends worktree untouched' '[[ $(git -C /opt/cadenway/feeds/test rev-parse HEAD) == "$FIRST_FEED" && $(git -C /opt/cadenway/envs/test rev-parse HEAD) == $(here) ]]'
 versions 1.37.0 1.37.0
 manifest 'not json'
@@ -696,7 +703,7 @@ run_agent
 check 'an invalid manifest holds back no backend' 'refused 1.0.0'
 check 'it is said' '[[ $OUT == *"invalid environments/test/desktop/update.json"* ]]'
 run_agent
-check 'a refused manifest is not tried again' '[[ $OUT != *"invalid environments"* ]] && refused 1.0.0'
+check 'a refused manifest is said once' '[[ $OUT != *"invalid environments"* ]] && refused 1.0.0'
 write_web true rolled-back
 commit 'a backend rollback with the invalid manifest still present'
 run_agent
@@ -734,16 +741,15 @@ check 'a hexadecimal last label is refused' 'refused 1.0.0'
 manifest '{"version":"1.1.0","pub_date":"2028-02-29T23:59:59.123456789+01:00","platforms":{"linux-x86_64":{"url":"https://example.com:8443/a","signature":"c2ln"},"darwin-aarch64":{"url":"https://downloads.0xcafe-example.com/a","signature":"c2ln"}}}'
 commit 'a leap day, a port, an offset and a label that only starts like a number'
 run_agent
-check 'a manifest with a real date and a port in range is published' 'head_is applied && feed_is "$(here)" && [[ $(jq -r .version "$FEED") == 1.1.0 ]]'
+check 'a manifest with a real date and a port in range is published' 'head_is applied && feed_is "$(here)" && served 1.1.0'
 release 1.1.0
 commit 'release desktop 1.1.0'
 run_agent
-check 'applied, the feed up' 'head_is applied && feed_is "$(here)" && [[ $(containers desktop-updates | wc -l) == 1 ]]'
-check 'the new manifest is published' '[[ $(jq -r .version "$FEED") == 1.1.0 ]]'
+check 'applied, the feed up' 'head_is applied && feed_is "$(here)" && [[ $(feeds | wc -l) == 1 ]] && served 1.1.0'
 # A candidate an interrupted attempt left created but stopped, with another definition: Compose
 # (`--no-recreate`) would start it as the new container instead of creating one.
-docker create --name cadenway-test-desktop-updates-9 \
-  --label com.docker.compose.project=cadenway-test --label com.docker.compose.service=desktop-updates \
+docker create --name cadenway-test-desktop-desktop-updates-9 \
+  --label com.docker.compose.project=cadenway-test-desktop --label com.docker.compose.service=desktop-updates \
   --label com.docker.compose.oneoff=False --label com.docker.compose.container-number=9 \
   --label com.docker.compose.config-hash=stale -e FEED_READY=stale busybox:1.37.0 sleep infinity >/dev/null
 feed_gate ok2
@@ -751,40 +757,84 @@ write_feed ok2
 commit 'a new feed definition after an interrupted attempt'
 run_agent
 check 'a stopped leftover is never promoted' 'feed_is "$(here)" && [[ $(all_feeds | wc -l) == 1 && $(feed_ready) == ok2 ]]'
-FEED_CONTAINER=$(containers desktop-updates | cut -d' ' -f1)
+FEED_CONTAINER=$(feeds)
 OLD_CONF=$(conf_of)
 write_feed never
 echo '# a second revision' >>$R/compose/updates/nginx.conf
 commit 'a feed definition and configuration whose new container never turns healthy'
 run_agent
 check 'the backends are applied, the feed not' 'head_is applied && ! feed_is "$(here)" && [[ $OUT == *"update feed did not come up"* ]]'
-check 'the feed that serves stays' '[[ $(containers desktop-updates | cut -d" " -f1) == "$FEED_CONTAINER" ]]'
+check 'the feed that serves stays, alone' '[[ $(all_feeds) == "$FEED_CONTAINER" ]]'
 check 'its configuration stays beside the rejected one, for a restart' '[[ -f $OLD_CONF && -f $(conf_of) && $OLD_CONF != "$(conf_of)" ]]'
 write_feed ok
 commit 'the feed definition fixed'
 run_agent
 check 'the fixed feed replaces it' 'head_is applied && feed_is "$(here)" && [[ $(all_feeds | wc -l) == 1 && $(feed_ready) == ok ]]'
 check 'a configuration no container mounts goes' '[[ ! -e $OLD_CONF && -f $(conf_of) ]]'
+FEED_CONTAINER=$(feeds)
+printf 'services: [\n' >$R/compose/updates.yaml
+write_web true malformed-feed
+commit 'a feed definition that does not load, with a backend change'
+run_agent
+check 'a feed definition that does not load holds back no backend' 'head_is applied && [[ $RESULT == 0 && $(docker exec "$(web | cut -d" " -f1)" cat /srv/config.txt) == malformed-feed ]]'
+check 'the feed that serves keeps serving' '! feed_is "$(here)" && [[ $(all_feeds) == "$FEED_CONTAINER" ]] && served 1.1.0'
+write_feed ok
+commit 'the feed definition loads again'
+run_agent
+check 'the feed comes back to the commit, kept as it was' 'feed_is "$(here)" && [[ $(all_feeds) == "$FEED_CONTAINER" ]]'
 # A run stopped after recording the commit and before publishing its manifest.
 rm -f "$FEED" "$STATE"/feed
 run_agent
-check 'the next tick publishes the manifest of the recorded commit' '[[ $(jq -r .version "$FEED") == 1.1.0 ]] && feed_is "$(here)"'
+check 'the next tick publishes the manifest of the recorded commit' 'served 1.1.0 && feed_is "$(here)"'
 # A record of the applied commit that cannot be written: a directory where the file goes.
 release 1.2.0
 commit 'release desktop 1.2.0 while the applied record cannot be written'
 rm -f "$STATE"/applied && mkdir -p "$STATE"/applied/blocker
 run_agent
-check 'retried, nothing published' 'head_is retrying && [[ $OUT == *"cannot be recorded as applied"* && $(jq -r .version "$FEED") == 1.1.0 ]]'
+check 'retried, nothing published' 'head_is retrying && [[ $OUT == *"cannot be recorded as applied"* ]] && served 1.1.0'
 check 'no temporary record left' '[[ ! -e "$STATE"/applied.new ]]'
 rm -r "$STATE"/applied
 run_agent
-check 'recorded and published once it can be' 'head_is applied && [[ $(jq -r .version "$FEED") == 1.2.0 ]]'
-release 1.2.1
-commit 'release desktop 1.2.1 with no time left for the feed'
-CADENWAY_FEED_TIMEOUT=0 run_agent
-check 'a feed attempt out of time holds back no backend' 'head_is applied && ! feed_is "$(here)" && [[ $OUT == *"cannot be read from the definitions"* ]]'
+check 'recorded and published once it can be' 'head_is applied && served 1.2.0'
+ROLLBACK=$(here)
+# A newer manifest whose feed is not done, then main moved back to the commit before: the feed
+# record went before the newer manifest was published, so the older commit's manifest comes back.
+release 1.3.0
+write_feed never
+commit 'release desktop 1.3.0 with a feed that does not start'
 run_agent
-check 'the next tick finishes it' 'feed_is "$(here)" && [[ $(jq -r .version "$FEED") == 1.2.1 ]]'
+check 'the newer manifest is offered, its feed not done' 'served 1.3.0 && ! feed_is "$(here)"'
+git -C $R reset -q --hard "$ROLLBACK"
+run_agent
+check 'going back to the commit before brings its manifest back' 'head_is applied && feed_is "$ROLLBACK" && served 1.2.0 && [[ $(all_feeds | wc -l) == 1 ]]'
+# New host settings (the domain), after which Ansible forgets the feed record.
+echo 'DOMAIN=new.example' >>/etc/cadenway/env/test.env
+rm -f "$STATE"/feed
+run_agent
+check 'new host settings bring the feed up again with them' 'feed_is "$ROLLBACK" && [[ $(all_feeds | wc -l) == 1 && $(feed_domain) == new.example ]]'
+sed -i '/^DOMAIN=/d' /etc/cadenway/env/test.env
+# A docker call of the feed that hangs: the attempt and the cleanup each end at their bound, and the
+# run releases the lock.
+cat >/usr/local/sbin/docker <<'EOF2'
+#!/bin/sh
+if [ -e /tmp/hang-feed ]; then
+  case "$*" in *cadenway-test-desktop*) exec sleep 600 ;; esac
+fi
+exec /usr/local/bin/docker "$@"
+EOF2
+chmod +x /usr/local/sbin/docker
+touch /tmp/hang-feed
+release 1.2.1
+commit 'release desktop 1.2.1 while the docker calls of the feed hang'
+STARTED=$SECONDS
+CADENWAY_FEED_TIMEOUT=5 CADENWAY_FEED_CLEANUP_TIMEOUT=5 run_agent
+check 'a hung docker call holds back neither the backends nor the lock' 'head_is applied && ((SECONDS - STARTED < 60)) && lock_free && [[ $OUT == *"is not up within 5 s"* ]] && ! feed_is "$(here)"'
+check 'no hung call outlives the run' '! pgrep -f "sleep 600" >/dev/null'
+rm -f /tmp/hang-feed /usr/local/sbin/docker
+run_agent
+check 'the next tick finishes it' 'feed_is "$(here)" && served 1.2.1'
+CADENWAY_FEED_TIMEOUT=0 run_agent
+check 'a feed bound of 0 (no limit for timeout) is refused' '[[ $RESULT != 0 && $OUT == *"CADENWAY_FEED_TIMEOUT"* ]]'
 # A host that runs a second environment, whose backends wait for its edge network: they are tried
 # before any feed work of the first, so a slow feed never delays them.
 write_feed never
@@ -800,18 +850,20 @@ rm /etc/cadenway/env/second.env
 write_feed ok
 commit 'the feed fixed on the shared host'
 run_agent
-check 'the feed comes up' 'head_is applied && feed_is "$(here)" && [[ $(jq -r .version "$FEED") == 1.3.0 ]]'
+check 'the feed comes up' 'head_is applied && feed_is "$(here)" && served 1.3.0'
 rm -r $R/environments/test/desktop
 commit 'withdraw the desktop release'
 run_agent
 check 'a commit without a manifest withdraws it' 'head_is applied && [[ ! -e $FEED ]]'
-sed -i '/feed.yaml/d' $R/compose/compose.yaml
+rm $R/compose/updates.yaml
 commit 'a definition without the feed'
 run_agent
 check 'the feed container goes with its definition' 'head_is applied && feed_is "$(here)" && [[ -z $(all_feeds) ]]'
 
 echo '=== cleanup'
 docker compose -p cadenway-test down -v --remove-orphans >/dev/null 2>&1 || true
+docker ps -aq --filter label=com.docker.compose.project=cadenway-test-desktop | xargs -r docker rm -f >/dev/null 2>&1 || true
+docker network rm cadenway-test-desktop_internal >/dev/null 2>&1 || true
 docker volume rm -f "$GATE" "$FEED_GATE" >/dev/null 2>&1 || true
 docker compose -p cadenway-edge -f /opt/cadenway/edge/compose/edge.yaml down -v >/dev/null 2>&1 || true
 exit $FAILED

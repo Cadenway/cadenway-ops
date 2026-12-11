@@ -12,8 +12,6 @@ name: cadenway
 
 include:
   - infra.yaml
-  # Owned here, not copied from a release: the update feed of the desktop application.
-  - updates.yaml
   - ${CADENWAY_SERVICES:-../environments/staging/services}/api-gateway.yaml
   - ${CADENWAY_SERVICES:-../environments/staging/services}/realtime-gateway.yaml
   - ${CADENWAY_SERVICES:-../environments/staging/services}/identity-service.yaml

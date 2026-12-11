@@ -4,7 +4,7 @@
 # prints without writing), keys that really sign and verify, and the environment Compose builds
 # from them: each service trusts exactly the backends allowed to call it, each caller has its
 # private key and the addresses of the services it calls. Also checks that the update feed's
-# definition carries the hash of its nginx configuration.
+# definition carries the hash of its nginx configuration and stays out of the backends' model.
 #
 #   bash compose/tests/service-wiring.sh
 #
@@ -553,13 +553,13 @@ OUT=$(sed -n 's/^ *NGINX_CONF_SHA256: *//p' updates.yaml)
 check 'NGINX_CONF_SHA256 is the hash of updates/nginx.conf' \
   '[[ $OUT == $(sha256sum updates/nginx.conf | cut -c1-64) ]]'
 
-echo '=== 5. only an agent that knows the update feed starts it'
-# An agent that predates the feed lists the infrastructure without the profile: the feed must not
-# be in it, or that agent would wait for it before any backend.
-OUT=$(docker compose -f updates.yaml config --services 2>/dev/null) || OUT=error
-check 'the feed is out of the model without its profile' '[[ -z $OUT ]]'
-OUT=$(docker compose -f updates.yaml --profile desktop-feed config --services 2>/dev/null) || OUT=error
-check 'the desktop-feed profile brings it in' '[[ $OUT == desktop-updates ]]'
+echo '=== 5. the update feed is a project of its own on a host, part of the stack locally'
+# The backends' model never holds the feed: a feed definition that does not load or start must not
+# hold back a backend, and an agent that predates the feed must not wait for it.
+OUT=$(grep -c 'updates.yaml' compose.yaml) || true
+check 'compose.yaml does not include the feed' '[[ $OUT == 0 ]]'
+OUT=$(DOMAIN=example.com docker compose -f updates.yaml config --services 2>/dev/null) || OUT=error
+check 'updates.yaml alone defines the feed' '[[ $OUT == desktop-updates ]]'
 OUT=$(jq -r '.services["desktop-updates"].volumes[] | select(.target == "/srv/desktop") | .source' \
   "$WORK/config.json" 2>/dev/null) || OUT=error
 check 'the local stack starts it with the staging manifest' '[[ $OUT == */environments/staging/desktop ]]'

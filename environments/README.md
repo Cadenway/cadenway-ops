@@ -26,7 +26,8 @@ update check everywhere: any other file is refused for its commit, said once, an
 offering the previous one, while the backends of the commit, a rollback included, apply as usual. It
 publishes the file of a commit, with the feed's nginx configuration (named by its SHA-256), only
 once that commit is recorded as applied, into `/opt/cadenway/published/<env>/`, which
-`compose/updates.yaml` serves; a commit that fails or is being retried never offers its version.
+`compose/updates.yaml` serves as a Compose project of its own; a commit that fails or is being
+retried never offers its version.
 Until the first deploy the file is absent and the feed answers 204, which the application reads as
 no update.
 

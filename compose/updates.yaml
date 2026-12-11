@@ -8,23 +8,20 @@
 # the public key built into it, so the feed is not what users trust. No manifest (before the first
 # deploy, or withdrawn) answers 204, which the Tauri updater reads as "no update".
 #
-# The feed never serves the worktree. On a host, the GitOps agent copies the manifest and nginx.conf
-# of a commit into its own directory (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop,
-# and CADENWAY_DESKTOP_FEED_CONF, /opt/cadenway/published/<env>/nginx/<sha256>.conf, one file per
-# revision that is never rewritten, so a serving container restarts with its own) by atomic renames,
-# only once that commit is recorded as applied: a commit that fails or is being retried never offers
-# its version or its configuration, even when this container restarts. The agent also brings this
-# container up apart from the infrastructure, after the backends, a new one beside the old one, so a
-# feed that does not start never holds back a deploy and never takes down the one that serves. The
-# `desktop-feed` profile keeps the feed out of the model of an agent installed before it existed
-# (until Ansible upgrades it): that agent would start it with the infrastructure and hold every
-# backend back if it did not come up. Without CADENWAY_DESKTOP_FEED the feed mounts an empty
-# directory and offers nothing, never the manifest of another environment. Locally,
-# compose.local.yaml enables the feed with the `core` and `full` profiles and mounts the staging
-# manifest of the checkout instead.
+# On a host this file is a Compose project of its own, cadenway-<env>-desktop, that compose.yaml
+# does not include: a feed definition that does not load or start never holds back a backend, and an
+# agent that predates the feed never sees it. The GitOps agent brings it up after the backends, from
+# its own checkout of the applied commit, a new container beside the old one. It never serves the
+# worktree: the agent copies the manifest and nginx.conf of an applied commit into its own directory
+# (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop, and CADENWAY_DESKTOP_FEED_CONF,
+# /opt/cadenway/published/<env>/nginx/<sha256>.conf, one file per revision that is never rewritten,
+# so a serving container restarts with its own) by atomic renames: a commit that fails or is being
+# retried never offers its version or its configuration, even when this container restarts. Without
+# CADENWAY_DESKTOP_FEED the feed mounts an empty directory and offers nothing, never the manifest of
+# another environment. Locally, compose.local.yaml extends this service into the stack and mounts
+# the staging manifest of the checkout instead.
 services:
   desktop-updates:
-    profiles: [desktop-feed]
     image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
     restart: unless-stopped
     read_only: true
