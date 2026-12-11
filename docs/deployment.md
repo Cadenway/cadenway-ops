@@ -46,17 +46,25 @@ staging or to production, is always a manual decision.
    it), to which it gives the migrator URL of its database ([database](database.md#variables)),
    starts the new container beside the old one, waits up to 60 s for `healthy` and removes the old
    one. Once every deployable is applied, it records the commit (a record it cannot write retries
-   the commit and publishes nothing), then publishes the desktop update manifest and the feed's
-   nginx configuration of the commit ([environments](../environments/README.md)) and brings the
-   update feed to that commit, a new container beside the old one, within
-   `CADENWAY_FEED_TIMEOUT` (300 s by default, image pull included). Each nginx configuration is
-   published under the SHA-256 of its content and never rewritten, so the container that serves
-   keeps its own file and still starts after a restart when a newer configuration was rejected;
-   files no feed container mounts are removed once the feed serves the commit. A feed that is not
-   done is said once and finished on the next ticks from the recorded commit, after the backends of
-   any newer commit, so it never holds one back. The feed has its own Compose profile, `desktop-feed`, which
-   only an agent that knows it enables: an older agent neither starts it nor waits for it, until
-   Ansible upgrades the agent.
+   the commit and publishes nothing). Once the backends of every environment of the host are done,
+   it brings each environment's update feed to the commit recorded as applied, from a checkout of
+   its own (`/opt/cadenway/feeds/<env>`), never the backends' worktree, which services such as NATS
+   mount files from: it checks the desktop update manifest
+   ([environments](../environments/README.md)), publishes it with the feed's nginx configuration,
+   and brings the feed to that commit, a new container beside the old one, within
+   `CADENWAY_FEED_TIMEOUT` (300 s by default, image pull included). A manifest that is not valid is
+   refused for that commit, said once and never retried: the feed keeps the previous manifest, and
+   no backend waits for it, a rollback included. Each nginx configuration is published under the
+   SHA-256 of its content and never rewritten, so the container that serves keeps its own file and
+   still starts after a restart when a newer configuration was rejected; files no feed container
+   mounts are removed once the feed serves the commit. A feed container that is not running is the
+   leftover of an interrupted attempt and is removed before anything starts, and a new container
+   replaces the serving one only once it is healthy and was created from the commit's definition;
+   removals have their own time bound, so they still run when the attempt's budget is spent. A feed
+   that is not done is said once and finished on the next ticks from the recorded commit, so it
+   never holds a backend back, in its environment or another. The feed has its own Compose
+   profile, `desktop-feed`, which only an agent that knows it enables: an older agent neither
+   starts it nor waits for it, until Ansible upgrades the agent.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:
    - **applied**: with the duration;
    - **failed** when the desired state itself is wrong (unhealthy container, failed migration,

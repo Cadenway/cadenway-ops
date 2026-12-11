@@ -19,13 +19,16 @@ version, the notes and, per platform, the address and signature of the installer
 GitHub release. The agent checks that it is one JSON object with a SemVer 2.0.0 `version`, an
 optional RFC 3339 `pub_date` that exists (no 31 February, no leap second, at most 9 decimals),
 optional string `notes` and, for each platform, an `https://` installer address whose host is a
-domain name, with a port up to 65535 if any, and a signature. The updater parses every platform's
-entry before it picks its own, so one bad field would fail the update check everywhere: a commit
-with any other file fails, and a file that an earlier agent let through is never published. It
+domain name (its last label neither a decimal nor a hexadecimal number such as `0x1`, which the
+updater reads as an IPv4 address and refuses), with a port up to 65535 if any, and a signature. The
+updater parses every platform's entry before it picks its own, so one bad field would fail the
+update check everywhere: any other file is refused for its commit, said once, and the feed keeps
+offering the previous one, while the backends of the commit, a rollback included, apply as usual. It
 publishes the file of a commit, with the feed's nginx configuration (named by its SHA-256), only
-once that commit is recorded as applied, into `/opt/cadenway/published/<env>/`, which `compose/updates.yaml` serves; a commit that fails or is
-being retried never offers its version. Until the first deploy the file is absent and the
-feed answers 204, which the application reads as no update.
+once that commit is recorded as applied, into `/opt/cadenway/published/<env>/`, which
+`compose/updates.yaml` serves; a commit that fails or is being retried never offers its version.
+Until the first deploy the file is absent and the feed answers 204, which the application reads as
+no update.
 
 Rolling back is a Deploy of the older version. The desktop application installs the version the
 feed offers whenever it differs from its own, lower included (its updater does not keep Tauri's
