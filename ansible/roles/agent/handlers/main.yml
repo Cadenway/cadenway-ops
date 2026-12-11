@@ -11,6 +11,9 @@
   loop: "{{ ['edge'] + cadenway_environments }}"
   listen: Reconcile the deployments
 
+# The update feed needs nothing here: its record carries the digest of the settings it was brought
+# up with, so the agent brings it up again itself, under its lock, once they change.
+
 - name: Run the agent now
   ansible.builtin.systemd_service:
     name: cadenway-agent.service

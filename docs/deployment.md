@@ -45,7 +45,33 @@ staging or to production, is always a manual decision.
    healthy, runs its migrations in a one-off container (`node dist/migrate.js` when the image has
    it), to which it gives the migrator URL of its database ([database](database.md#variables)),
    starts the new container beside the old one, waits up to 60 s for `healthy` and removes the old
-   one.
+   one. Once every deployable is applied, it records the commit (a record it cannot write retries
+   the commit and publishes nothing). Once the backends of every environment of the host are done,
+   it brings each environment's update feed to the commit recorded as applied, from a checkout of
+   its own (`/opt/cadenway/feeds/<env>`), never the backends' worktree, which services such as NATS
+   mount files from, and as a Compose project of its own (`cadenway-<env>-desktop`,
+   `compose/updates.yaml`), never part of the backends' model: a feed definition that does not load
+   or start never holds a backend back, in its environment or another. It checks the desktop update
+   manifest ([environments](../environments/README.md)), publishes it with the feed's nginx
+   configuration, and brings the feed to that commit, a new container beside the recorded one,
+   which keeps serving until the new one is healthy and was created from the commit's definition.
+   A manifest that is not valid is said once for its commit and not published: the feed keeps
+   offering the previous one, while its configuration and container still follow the commit. Each
+   nginx configuration is published under the SHA-256 of its content and never rewritten, so the
+   container that serves keeps its own file and still starts after a restart when a newer
+   configuration was rejected; files no feed container mounts are removed once the feed serves the
+   commit. The attempt runs as a process of its own within `CADENWAY_FEED_TIMEOUT` (300 s by
+   default, image pull and health wait included), then a cleanup within
+   `CADENWAY_FEED_CLEANUP_TIMEOUT` (90 s) removes every feed container but the recorded one, after
+   a success as after a failure: a docker call that hangs ends with its process and never holds the
+   agent's lock. A feed that is not done is said once and finished on the next ticks from the
+   recorded commit; its record is removed before anything is published, so a rollback to an older
+   commit always brings that commit's manifest back. The record names the commit and the digest of
+   the host settings the feed was brought up with, and the feed counts as done only while its
+   recorded container is healthy: changing the host settings (the domain) with Ansible, or a feed
+   container that is gone or unhealthy, makes the next run bring the feed up again. Its Traefik
+   router and service are named after the environment and the domain, so a container for a new
+   domain never redefines the router of the one still serving the old domain.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:
    - **applied**: with the duration;
    - **failed** when the desired state itself is wrong (unhealthy container, failed migration,
@@ -113,9 +139,10 @@ on its own domain.
 
 Prerequisites, once: the GitHub organization, a GitHub App (the deploy app) installed on every
 service repository and on `cadenway-ops`, with contents and pull requests write; DNS records
-pointing at its host for each environment's domain itself and its `www.`, `app.`, `api.` and
-`realtime.` (production: `cadenway.com`, `www.cadenway.com`, `app.cadenway.com`, `api.cadenway.com`,
-`realtime.cadenway.com`; staging: the same under `staging.cadenway.com`). The images are amd64:
+pointing at its host for each environment's domain itself and its `www.`, `app.`, `api.`,
+`realtime.` and `updates.` (production: `cadenway.com`, `www.cadenway.com`, `app.cadenway.com`,
+`api.cadenway.com`, `realtime.cadenway.com`, `updates.cadenway.com`; staging: the same under
+`staging.cadenway.com`). The images are amd64:
 the host must be too.
 
 1. Fill `ansible/inventory/hosts.yml` from `hosts.example.yml`, and

@@ -726,6 +726,18 @@ services:
       meilisearch:
         condition: service_healthy
 
+  # Serves the staging manifest on http://updates.cadenway.localhost/desktop/update.json. Hosted
+  # environments run updates.yaml as a project of its own and never mount a worktree: their agent
+  # publishes the manifest of an applied commit; here the feed starts with the stack.
+  desktop-updates:
+    extends:
+      file: updates.yaml
+      service: desktop-updates
+    profiles: [core, full]
+    labels: *edge
+    volumes:
+      - ../environments/staging/desktop:/srv/desktop:ro
+
   webapp:
     profiles: [core, full]
     labels: *edge

@@ -1,0 +1,64 @@
+# Update feed of the desktop application, served on updates.<domain> through Traefik.
+#
+# The desktop application (cadenway-desktop) asks https://updates.<domain>/desktop/update.json
+# whether a newer version exists. That manifest lives in this repository, at
+# environments/<env>/desktop/update.json: the Deploy workflow of cadenway-desktop writes it, with a
+# released version and the addresses and signatures of its signed installers, which stay on the
+# GitHub release. This container only serves the file: the application verifies each installer with
+# the public key built into it, so the feed is not what users trust. No manifest (before the first
+# deploy, or withdrawn) answers 204, which the Tauri updater reads as "no update".
+#
+# On a host this file is a Compose project of its own, cadenway-<env>-desktop, that compose.yaml
+# does not include: a feed definition that does not load or start never holds back a backend, and an
+# agent that predates the feed never sees it. The GitOps agent brings it up after the backends, from
+# its own checkout of the applied commit, a new container beside the old one. It never serves the
+# worktree: the agent copies the manifest and nginx.conf of an applied commit into its own directory
+# (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop, and CADENWAY_DESKTOP_FEED_CONF,
+# /opt/cadenway/published/<env>/nginx/<sha256>.conf, one file per revision that is never rewritten,
+# so a serving container restarts with its own) by atomic renames: a commit that fails or is being
+# retried never offers its version or its configuration, even when this container restarts. Without
+# CADENWAY_DESKTOP_FEED the feed mounts an empty directory and offers nothing, never the manifest of
+# another environment. Locally, compose.local.yaml extends this service into the stack and mounts
+# the staging manifest of the checkout instead.
+services:
+  desktop-updates:
+    image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    restart: unless-stopped
+    read_only: true
+    environment:
+      # SHA-256 of updates/nginx.conf. Compose recreates a container when its definition changes,
+      # not when a file it mounts does: changing this value with the file is what makes every
+      # environment restart the feed with the new configuration (compose/tests/service-wiring.sh
+      # checks that the two match).
+      NGINX_CONF_SHA256: 4aa71126146a7be6d3727d0ff127d7b1a9e4c35b00dd3b31fc4b29320cb3ed8b
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${CADENWAY_DESKTOP_FEED_CONF:-./updates/nginx.conf}:/etc/nginx/conf.d/default.conf:ro
+      - ${CADENWAY_DESKTOP_FEED:-./updates/no-manifest}:/srv/desktop:ro
+    networks:
+      - edge
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=cadenway-edge-${ENVIRONMENT:-local}
+      # The agent names the router and service after the environment and its domain
+      # (CADENWAY_DESKTOP_FEED_ROUTE): a container brought up for a new domain beside the one still
+      # serving the old domain never redefines the old router with another Host rule.
+      - traefik.http.routers.${CADENWAY_DESKTOP_FEED_ROUTE:-desktop-updates-local}.rule=Host(`updates.${DOMAIN}`)
+      - traefik.http.services.${CADENWAY_DESKTOP_FEED_ROUTE:-desktop-updates-local}.loadbalancer.server.port=8080
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/health/ready']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+
+# Declared identically by every file this project includes.
+networks:
+  edge:
+    name: cadenway-edge-${ENVIRONMENT:-local}
+    external: true

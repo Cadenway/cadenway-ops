@@ -3,15 +3,39 @@
 Each folder is the desired state of one environment, applied by the GitOps agent of the host that
 runs it (see [deployment](../docs/deployment.md)).
 
-| File               | Written by                                | Holds                                                                          |
-| ------------------ | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `services/`        | the deploy workflow of each service (bot) | the definitions this environment runs; local development runs the staging ones |
-| `versions.env`     | the deploy workflow of each service (bot) | `<DEPLOYABLE>_VERSION=1.4.0`, one per line                                     |
-| `secrets.sops.env` | an operator, with `sops`                  | the secrets below, encrypted with SOPS and age                                 |
+| File               | Written by                                    | Holds                                                                          |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------ |
+| `services/`        | the deploy workflow of each service (bot)     | the definitions this environment runs; local development runs the staging ones |
+| `versions.env`     | the deploy workflow of each service (bot)     | `<DEPLOYABLE>_VERSION=1.4.0`, one per line                                     |
+| `secrets.sops.env` | an operator, with `sops`                      | the secrets below, encrypted with SOPS and age                                 |
+| `desktop/`         | the Deploy workflow of cadenway-desktop (bot) | `update.json`, the update feed served on `updates.<domain>`                    |
 
 A deployable without a line in `versions.env` is not started. Nobody edits `versions.env` or
 `services/` by hand, not even to roll back: the definitions pin the image digest, so only the
 service's Deploy workflow (`workflow_dispatch` with the older version) changes what a host runs.
+
+`desktop/update.json` is the same for the desktop application: its Deploy workflow writes the
+version, the notes and, per platform, the address and signature of the installer published on the
+GitHub release. The agent checks that it is one JSON object with a SemVer 2.0.0 `version`, an
+optional RFC 3339 `pub_date` that exists (no 31 February, no leap second, at most 9 decimals),
+optional string `notes` and, for each platform, an `https://` installer address whose host is a
+domain name (its last label neither a decimal nor a hexadecimal number such as `0x1`, which the
+updater reads as an IPv4 address and refuses), with a port up to 65535 if any, and a signature. The
+updater parses every platform's entry before it picks its own, so one bad field would fail the
+update check everywhere: any other file is refused for its commit, said once, and the feed keeps
+offering the previous one, while the backends of the commit, a rollback included, apply as usual. It
+publishes the file of a commit, with the feed's nginx configuration (named by its SHA-256), only
+once that commit is recorded as applied, into `/opt/cadenway/published/<env>/`, which
+`compose/updates.yaml` serves as a Compose project of its own; a commit that fails or is being
+retried never offers its version.
+Until the first deploy the file is absent and the feed answers 204, which the application reads as
+no update.
+
+Rolling back is a Deploy of the older version. The desktop application installs the version the
+feed offers whenever it differs from its own, lower included (its updater does not keep Tauri's
+default "newer only" comparison), so installed applications go back too. A release of the
+application without that comparison only stops being offered: the applications that installed it
+stay on it until a higher version ships.
 
 The public settings of an environment (domain, scheme, image owner) are not here: Ansible writes
 them on the host from `ansible/inventory/group_vars/cadenway.yml`.
