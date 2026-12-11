@@ -8,16 +8,22 @@
 # the public key built into it, so the feed is not what users trust. No manifest (before the first
 # deploy, or withdrawn) answers 204, which the Tauri updater reads as "no update".
 #
-# The feed never serves the worktree. On a host, the GitOps agent copies the manifest of a commit
-# into its own directory (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop) by an atomic
-# rename, only once that commit is recorded as applied: a commit that fails or is being retried
-# never offers its version. The agent also brings this container up apart from the infrastructure,
-# after the backends, so a feed that does not start never holds back a deploy. Without
-# CADENWAY_DESKTOP_FEED (an agent installed before the feed existed, until Ansible upgrades it) the
-# feed mounts an empty directory and offers nothing: never the manifest of another environment.
-# Locally, compose.local.yaml mounts the staging manifest of the checkout instead.
+# The feed never serves the worktree. On a host, the GitOps agent copies the manifest and nginx.conf
+# of a commit into its own directory (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop,
+# and CADENWAY_DESKTOP_FEED_CONF, /opt/cadenway/published/<env>/nginx.conf) by atomic renames, only
+# once that commit is recorded as applied: a commit that fails or is being retried never offers its
+# version or its configuration, even when this container restarts. The agent also brings this
+# container up apart from the infrastructure, after the backends, a new one beside the old one, so
+# a feed that does not start never holds back a deploy and never takes down the one that serves.
+# The `desktop-feed` profile keeps the feed out of the model of an agent installed before it
+# existed (until Ansible upgrades it): that agent would start it with the infrastructure and hold
+# every backend back if it did not come up. Without CADENWAY_DESKTOP_FEED the feed mounts an empty
+# directory and offers nothing, never the manifest of another environment. Locally,
+# compose.local.yaml enables the feed with the `core` and `full` profiles and mounts the staging
+# manifest of the checkout instead.
 services:
   desktop-updates:
+    profiles: [desktop-feed]
     image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
     restart: unless-stopped
     read_only: true
@@ -30,7 +36,7 @@ services:
     tmpfs:
       - /tmp
     volumes:
-      - ./updates/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${CADENWAY_DESKTOP_FEED_CONF:-./updates/nginx.conf}:/etc/nginx/conf.d/default.conf:ro
       - ${CADENWAY_DESKTOP_FEED:-./updates/no-manifest}:/srv/desktop:ro
     networks:
       - edge

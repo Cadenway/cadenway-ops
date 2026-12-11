@@ -45,12 +45,14 @@ staging or to production, is always a manual decision.
    healthy, runs its migrations in a one-off container (`node dist/migrate.js` when the image has
    it), to which it gives the migrator URL of its database ([database](database.md#variables)),
    starts the new container beside the old one, waits up to 60 s for `healthy` and removes the old
-   one. Once every deployable is applied, it records the commit, then publishes the desktop update
-   manifest of the commit ([environments](../environments/README.md)) and brings the update feed
-   up; a feed that is not done is said once and finished on the next ticks from the recorded
-   commit, whatever a newer commit does, without holding back any backend. The feed publishes
-   nothing until Ansible installs an agent that knows it: an older agent leaves it on an empty
-   directory.
+   one. Once every deployable is applied, it records the commit (a record it cannot write retries
+   the commit and publishes nothing), then publishes the desktop update manifest and the feed's
+   nginx configuration of the commit ([environments](../environments/README.md)) and brings the
+   update feed to that commit, a new container beside the old one; a feed that is not done is said
+   once and finished on the next ticks from the recorded commit, whatever a newer commit does,
+   without holding back any backend. The feed has its own Compose profile, `desktop-feed`, which
+   only an agent that knows it enables: an older agent neither starts it nor waits for it, until
+   Ansible upgrades the agent.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:
    - **applied**: with the duration;
    - **failed** when the desired state itself is wrong (unhealthy container, failed migration,

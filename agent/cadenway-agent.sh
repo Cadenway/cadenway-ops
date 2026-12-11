@@ -14,11 +14,13 @@
 #      URL of its database, start the new container beside the old one, wait for `healthy`, then
 #      remove the old one. A failure keeps the old container;
 #      reconcile allowlisted companion replicas after their owners, with migrations on owners only;
-#   4. once every deployable is applied, record the commit as applied, then publish its desktop
-#      update manifest (environments/<env>/desktop/update.json) into a directory outside the
-#      worktree and bring the update feed (desktop-updates) up; a feed that is not done is reported
-#      and finished on the next ticks from the recorded commit, whatever a newer commit does,
-#      without holding back the backends;
+#   4. once every deployable is applied, record the commit as applied (a record that cannot be
+#      written retries the commit and publishes nothing), then publish its desktop update manifest
+#      (environments/<env>/desktop/update.json) and the feed's nginx configuration outside the
+#      worktree and bring the update feed (desktop-updates, Compose profile desktop-feed) to that
+#      commit, a new container beside the old one; a feed that is not done is reported and finished
+#      on the next ticks from the recorded commit, whatever a newer commit does, without holding
+#      back the backends;
 #   5. record the commit as applied; or as failed when the desired state itself is wrong (never
 #      retried); or retry on the next tick when the failure is transient (registry, network), and
 #      notify once per commit. A migration that exits with 75 is transient too, but its retries
@@ -70,7 +72,10 @@ declare -Ar COMPANION_OWNER_MODES=(
 )
 # The update feed of the desktop application (compose/updates.yaml). It is not infrastructure: it
 # serves what the agent publishes after a commit is applied, and its failure never blocks a backend.
+# Its Compose profile keeps it out of the model of an agent that predates it, which would otherwise
+# start it with the infrastructure and hold every backend back when it does not come up.
 readonly FEED_SERVICE=desktop-updates
+readonly FEED_PROFILE=desktop-feed
 export SOPS_AGE_KEY_FILE=${SOPS_AGE_KEY_FILE:-/etc/cadenway/age.key}
 
 ALERT_WEBHOOK_URL=''
@@ -111,6 +116,17 @@ checkout() {
 
 read_state() { cat "$1" 2>/dev/null || true; }
 
+# Records a value by an atomic rename onto the file (never into a directory of that name): a full
+# disk or a run stopped midway leaves the previous record, never a partial one. Fails when the value
+# is not recorded. Arguments: file, value.
+write_state() {
+  if printf '%s\n' "$2" >"$1.new" && mv -fT "$1.new" "$1"; then
+    return 0
+  fi
+  rm -f "$1.new"
+  return 1
+}
+
 # Reads one variable from a dotenv file without sourcing it.
 dotenv_value() {
   local file=$1 name=$2
@@ -130,9 +146,11 @@ apply_edge() {
   printf '%s\n' "$commit" >"$STATE_DIR/edge/applied"
 }
 
-# The directory the update feed serves, outside the worktree: a checkout of a commit that is not
-# applied yet, or a worktree created again, never changes what clients are offered.
+# The directory the update feed serves and the nginx configuration it runs, outside the worktree:
+# a checkout of a commit that is not applied yet, or a worktree created again, never changes what
+# clients are offered, even when the feed's container restarts.
 feed_dir() { printf '%s\n' "$ROOT/published/$1/desktop"; }
+feed_conf() { printf '%s\n' "$ROOT/published/$1/nginx.conf"; }
 
 # Runs docker compose for one environment with its definitions, settings, versions and secrets.
 env_compose() {
@@ -143,7 +161,9 @@ env_compose() {
   local -a process_settings=()
   [[ ! -f $process_file ]] || process_settings=(--env-file "$process_file")
   CADENWAY_SERVICES=../environments/$env/services CADENWAY_DESKTOP_FEED=$(feed_dir "$env") \
+    CADENWAY_DESKTOP_FEED_CONF=$(feed_conf "$env") \
     docker compose -p "cadenway-$env" --project-directory "$worktree/compose" \
+    --profile "$FEED_PROFILE" \
     -f "$worktree/compose/compose.yaml" \
     --env-file "$SETTINGS_DIR/env/$env.env" \
     --env-file "$worktree/environments/$env/versions.env" \
@@ -542,53 +562,120 @@ missing_variables() {
 }
 
 # Refuses a desktop update manifest that is not the static JSON of the Tauri updater: exactly one
-# JSON document, an object whose `version` is a SemVer version and whose `platforms` names at least
-# one target, each with an `https://` installer `url` and a non-empty `signature`. The feed serves
-# the file as it is, so a stream of several documents is refused too: the updater would not parse
-# it. No manifest is valid (no update offered).
+# JSON document, an object whose `version` is a SemVer 2.0.0 version (no leading zero in a numeric
+# identifier, no empty identifier), whose optional `pub_date` is an RFC 3339 date and time and whose
+# optional `notes` is a string, and whose `platforms` names at least one target, each with an
+# `https://` installer `url` that names a host and a non-empty `signature`. The feed serves the file
+# as it is, so a stream of several documents is refused too: the updater would not parse it. No
+# manifest is valid (no update offered).
 valid_feed_manifest() {
   local manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
   [[ ! -e $manifest ]] ||
     jq -e -s '
+      def identifier: "(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+      def semver: "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"
+        + "(-" + identifier + "(\\." + identifier + ")*)?"
+        + "(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$";
+      def rfc3339: "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+        + "T([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\\.[0-9]+)?"
+        + "(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$";
       length == 1 and (.[0] | type == "object" and
-        (.version | type == "string" and
-          test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$")) and
+        (.version | type == "string" and test(semver)) and
+        ((has("pub_date") | not) or (.pub_date | type == "string" and test(rfc3339))) and
+        ((has("notes") | not) or (.notes | type == "string")) and
         (.platforms | type == "object" and length > 0 and all(.[];
           type == "object" and
-          (.url | type == "string" and startswith("https://")) and
+          (.url | type == "string" and
+            test("^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[^\\s]*)?$")) and
           (.signature | type == "string" and length > 0))))' \
       "$manifest" >/dev/null 2>&1
 }
 
-# Publishes the manifest of the checked-out commit, by an atomic rename: the feed serves either the
-# previous file or the new one, never a partial one. A commit without a manifest withdraws it.
+# Publishes the manifest and the feed's nginx configuration of the checked-out commit, each by an
+# atomic rename: the feed serves either the previous file or the new one, never a partial one. A
+# manifest that is not valid is never published, whichever path reaches here (a commit applied by an
+# agent that did not check manifests is finished by reconcile_feed). A commit without a manifest
+# withdraws it.
 publish_feed() {
-  local env=$1 dir manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
+  local env=$1 dir conf manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
+  local source_conf=$ROOT/envs/$1/compose/updates/nginx.conf
+  if ! valid_feed_manifest "$env"; then
+    log "$env: environments/$env/desktop/update.json is not a valid manifest"
+    return 1
+  fi
   dir=$(feed_dir "$env")
+  conf=$(feed_conf "$env")
   mkdir -p "$dir" || return 1
+  if [[ -f $source_conf ]]; then
+    cp "$source_conf" "$conf.new" && chmod 0644 "$conf.new" && mv -fT "$conf.new" "$conf" ||
+      return 1
+  fi
   if [[ ! -e $manifest ]]; then
     rm -f "$dir/update.json"
     return
   fi
   cp "$manifest" "$dir/.update.json.new" && chmod 0644 "$dir/.update.json.new" &&
-    mv -f "$dir/.update.json.new" "$dir/update.json"
+    mv -fT "$dir/.update.json.new" "$dir/update.json"
+}
+
+# Says once per commit that its feed is not done; the next ticks try again (reconcile_feed).
+# Arguments: environment, commit, what went wrong.
+feed_not_done() {
+  local env=$1 commit=$2 state=$STATE_DIR/$1
+  if [[ $(read_state "$state/feed-retrying") != "$commit" ]]; then
+    write_state "$state/feed-retrying" "$commit" || true
+    notify "cadenway $env: $3 at ${commit:0:12}; the backends are applied; retrying"
+  fi
+}
+
+# Brings the feed's container to the definition of the checked-out commit. The first container
+# must turn healthy or goes, so it never later looks applied; a changed definition starts a new
+# container beside the old one, which keeps serving until the new one is healthy (roll_out).
+start_feed() {
+  local env=$1 hash id unchanged=true
+  local -a running=()
+  mapfile -t running < <(service_containers "$env" "$FEED_SERVICE")
+  if ((${#running[@]} == 0)); then
+    env_compose "$env" up -d --no-deps --wait --wait-timeout "$HEALTH_TIMEOUT" "$FEED_SERVICE" &&
+      return 0
+    env_compose "$env" rm --stop --force "$FEED_SERVICE" >/dev/null || true
+    return 1
+  fi
+  hash=$(env_compose "$env" config --hash "$FEED_SERVICE" | awk '{print $2}') || return 1
+  [[ -n $hash ]] || return 1
+  for id in "${running[@]}"; do
+    [[ $(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id") == "$hash" &&
+      $(container_health "$id") == healthy ]] || unchanged=false
+  done
+  [[ $unchanged == true ]] && return 0
+  roll_out "$env" "$FEED_SERVICE"
 }
 
 # Brings the update feed to the definition of the applied commit; records it in `feed` once it
-# serves. A failure is said once per commit and the next ticks try again (retry_feed).
+# serves. A commit whose model has no feed (an older definition) removes the feed's containers.
 apply_feed() {
-  local env=$1 commit=$2 state=$STATE_DIR/$1
-  if env_compose "$env" config --services | grep -qxF "$FEED_SERVICE"; then
-    if ! env_compose "$env" pull --quiet "$FEED_SERVICE" ||
-      ! env_compose "$env" up -d --wait --wait-timeout 60 "$FEED_SERVICE"; then
-      if [[ $(read_state "$state/feed-retrying") != "$commit" ]]; then
-        printf '%s\n' "$commit" >"$state/feed-retrying"
-        notify "cadenway $env: the desktop update feed did not come up at ${commit:0:12}; the backends are applied; retrying"
-      fi
+  local env=$1 commit=$2 state=$STATE_DIR/$1 services id
+  if ! services=$(env_compose "$env" config --services); then
+    feed_not_done "$env" "$commit" 'the desktop update feed cannot be read from the definitions'
+    return 1
+  fi
+  if grep -qxF "$FEED_SERVICE" <<<"$services"; then
+    if ! env_compose "$env" pull --quiet "$FEED_SERVICE" || ! start_feed "$env"; then
+      feed_not_done "$env" "$commit" 'the desktop update feed did not come up'
       return 1
     fi
+  else
+    for id in $(service_containers "$env" "$FEED_SERVICE" all); do
+      docker rm -f "$id" >/dev/null || {
+        feed_not_done "$env" "$commit" 'the desktop update feed cannot be removed'
+        return 1
+      }
+    done
   fi
-  printf '%s\n' "$commit" >"$state/feed"
+  if ! write_state "$state/feed" "$commit"; then
+    log "$env: the update feed of ${commit:0:12} is up but cannot be recorded"
+    return 1
+  fi
   rm -f "$state/feed-retrying"
 }
 
@@ -597,7 +684,7 @@ apply_feed() {
 publish_and_apply_feed() {
   local env=$1 commit=$2
   if ! publish_feed "$env"; then
-    log "$env: the desktop update manifest of ${commit:0:12} cannot be published"
+    feed_not_done "$env" "$commit" 'the desktop update manifest cannot be published'
     return 1
   fi
   apply_feed "$env" "$commit"
@@ -754,9 +841,15 @@ apply_environment() {
   if ((result == 0)); then
     # Recorded before the manifest is published: a run stopped in between leaves an applied commit
     # whose feed the next tick finishes (reconcile_feed), never a published version the host has
-    # not recorded. A feed that is not up yet serves the new manifest as soon as it is.
-    printf '%s\n' "$commit" >"$state/applied"
-    publish_and_apply_feed "$env" "$commit" || true
+    # not recorded. A record that cannot be written publishes nothing: the commit is tried again,
+    # its deployables already in place. A feed that is not up yet serves the new manifest as soon
+    # as it is.
+    if write_state "$state/applied" "$commit"; then
+      publish_and_apply_feed "$env" "$commit" || true
+    else
+      result=$TRANSIENT
+      log "$env: ${commit:0:12} is in place but cannot be recorded as applied; publishing nothing"
+    fi
   fi
 
   rm -rf "${SECRETS_DIR:?}/$env"
