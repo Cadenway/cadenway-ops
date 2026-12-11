@@ -11,14 +11,8 @@
   loop: "{{ ['edge'] + cadenway_environments }}"
   listen: Reconcile the deployments
 
-# The same for the update feed of each environment, whose routing carries the domain: forgetting
-# its record makes the next run bring it up again with the new settings.
-- name: Forget the update feed the agent brought up
-  ansible.builtin.file:
-    path: '/var/lib/cadenway-agent/{{ item }}/feed'
-    state: absent
-  loop: '{{ cadenway_environments }}'
-  listen: Reconcile the deployments
+# The update feed needs nothing here: its record carries the digest of the settings it was brought
+# up with, so the agent brings it up again itself, under its lock, once they change.
 
 - name: Run the agent now
   ansible.builtin.systemd_service:

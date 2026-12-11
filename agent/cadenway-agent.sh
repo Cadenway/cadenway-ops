@@ -180,15 +180,42 @@ feed_conf() {
   printf '%s/%s.conf\n' "$(feed_conf_dir "$1")" "$sum"
 }
 
+# The host settings of an environment the feed is brought up with, by the SHA-256 of their file
+# (written by Ansible), `none` without one. The `feed` record carries it beside the commit: settings
+# that change while an attempt runs leave a record of the old ones, so the next tick brings the feed
+# up again, without Ansible touching the agent's state outside its lock. Arguments: environment.
+feed_settings() {
+  local file=$SETTINGS_DIR/env/$1.env
+  if [[ -f $file ]]; then
+    sha256sum "$file" | cut -d' ' -f1
+  else
+    echo none
+  fi
+}
+
+# The Traefik router and service of the feed: the environment and its domain, dots made dashes. A
+# container brought up for a new domain beside the one still serving the old domain declares a
+# router of its own, never the same router with another Host rule (a conflict that disables both).
+# Arguments: environment.
+feed_route() {
+  local domain
+  domain=$(dotenv_value "$SETTINGS_DIR/env/$1.env" DOMAIN 2>/dev/null) || domain=''
+  domain=$(tr -c 'A-Za-z0-9\n' '-' <<<"${domain:-none}")
+  printf 'desktop-updates-%s-%s\n' "$1" "$domain"
+}
+
 # Runs docker compose for the update feed of one environment, from the feed's checkout: the project
-# cadenway-<env>-desktop, with the environment's public settings (domain, environment name) and the
-# published directory and configuration. Arguments: environment, Compose arguments.
+# cadenway-<env>-desktop, with the environment's public settings (domain, environment name), its
+# router name (feed_route) and the published directory and configuration. Arguments: environment,
+# Compose arguments.
 feed_compose() {
-  local env=$1 tree conf
+  local env=$1 tree conf route
   shift
   tree=$(feed_tree "$env")
   conf=$(feed_conf "$env") || return 1
+  route=$(feed_route "$env")
   CADENWAY_DESKTOP_FEED=$(feed_dir "$env") CADENWAY_DESKTOP_FEED_CONF=$conf \
+    CADENWAY_DESKTOP_FEED_ROUTE=$route \
     docker compose -p "cadenway-$env-desktop" --project-directory "$tree/compose" \
     -f "$tree/compose/updates.yaml" --env-file "$SETTINGS_DIR/env/$env.env" "$@"
 }
@@ -791,10 +818,15 @@ feed_attempt() {
 # record is removed before anything is published, so a commit whose feed is not done, a rollback to
 # an older one included, is tried again on the next tick. Every docker call runs in a bounded
 # process: the attempt (FEED_TIMEOUT), then the cleanup (FEED_CLEANUP_TIMEOUT), whatever the
-# attempt's outcome. Arguments: environment, applied commit.
+# attempt's outcome. The record names the commit and the host settings read before the attempt
+# (feed_settings). Arguments: environment, applied commit.
 reconcile_feed() {
-  local env=$1 commit=$2 state=$STATE_DIR/$1 tree publish=manifest status=0
+  local env=$1 commit=$2 state=$STATE_DIR/$1 tree publish=manifest status=0 settings
   tree=$(feed_tree "$env")
+  settings=$(feed_settings "$env") || {
+    log "$env: the host settings cannot be read to bring the update feed up"
+    return 1
+  }
   ALERT_WEBHOOK_URL=''
   if ! checkout "$tree" "$commit"; then
     log "$env: ${commit:0:12} cannot be checked out to bring its update feed up"
@@ -829,7 +861,7 @@ reconcile_feed() {
     124 | 137) feed_not_done "$env" "$commit" "the desktop update feed is not up within ${FEED_TIMEOUT} s" ;;
     *) feed_not_done "$env" "$commit" 'the desktop update feed did not come up' ;;
   esac
-  if ((status == 0)) && ! write_state "$state/feed" "$commit"; then
+  if ((status == 0)) && ! write_state "$state/feed" "$commit $settings"; then
     log "$env: the update feed of ${commit:0:12} is up but cannot be recorded"
     status=1
   fi
@@ -998,15 +1030,38 @@ apply_environment() {
   return "$result"
 }
 
-# Brings the feed to the commit recorded as applied when it does not serve it yet (reconcile_feed).
-# Runs once the backends of every environment are done, so a feed that is slow or stuck (a stalled
-# image pull) never delays the backends of another environment of the host, and a newer commit that
-# fails or is retried never leaves the feed of the applied one behind. Its outcome never changes the
-# run's exit status. Arguments: environment.
+# Whether the feed recorded as done still serves: the recorded container exists and is healthy, or
+# the feed's checkout has no feed and none is recorded. A container removed or turned unhealthy
+# since (by hand, by the daemon, after a reboot) makes the feed not done. The inspection is bounded
+# like every docker call of the feed, and one that fails or hangs counts as not serving.
+# Arguments: environment.
+feed_serves() {
+  local env=$1 serving
+  serving=$(read_state "$STATE_DIR/$env/feed-container")
+  if [[ -z $serving ]]; then
+    [[ ! -f $(feed_tree "$env")/compose/updates.yaml ]]
+    return
+  fi
+  [[ $(timeout --kill-after=5 30 docker inspect \
+    --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' \
+    "$serving" 2>/dev/null) == healthy ]]
+}
+
+# Brings the feed to the commit recorded as applied when it does not serve it yet (reconcile_feed):
+# when the record names another commit or other host settings, or when its container no longer
+# serves (feed_serves). Runs once the backends of every environment are done, so a feed that is
+# slow or stuck (a stalled image pull) never delays the backends of another environment of the
+# host, and a newer commit that fails or is retried never leaves the feed of the applied one behind.
+# Its outcome never changes the run's exit status. Arguments: environment.
 finish_applied_feed() {
-  local env=$1 state=$STATE_DIR/$1 applied
+  local env=$1 state=$STATE_DIR/$1 applied settings
   applied=$(read_state "$state/applied")
-  [[ -n $applied && $(read_state "$state/feed") != "$applied" ]] || return 0
+  [[ -n $applied ]] || return 0
+  settings=$(feed_settings "$env") || settings=unreadable
+  if [[ $(read_state "$state/feed") == "$applied $settings" ]]; then
+    feed_serves "$env" && return 0
+    log "$env: the update feed of ${applied:0:12} no longer serves; bringing it up again"
+  fi
   reconcile_feed "$env" "$applied" || true
 }
 

@@ -560,6 +560,14 @@ OUT=$(grep -c 'updates.yaml' compose.yaml) || true
 check 'compose.yaml does not include the feed' '[[ $OUT == 0 ]]'
 OUT=$(DOMAIN=example.com docker compose -f updates.yaml config --services 2>/dev/null) || OUT=error
 check 'updates.yaml alone defines the feed' '[[ $OUT == desktop-updates ]]'
+# The agent names the router after the environment and the domain: two containers of one feed
+# serving two domains during a change of domain never declare one router with two Host rules.
+OUT=$(DOMAIN=new.example CADENWAY_DESKTOP_FEED_ROUTE=desktop-updates-staging-new-example \
+  docker compose -f updates.yaml config --format json 2>/dev/null |
+  jq -r '.services["desktop-updates"].labels | keys[] | select(startswith("traefik.http."))' |
+  sort | tr '\n' ' ') || OUT=error
+check 'the router and service carry the name the agent gives' \
+  '[[ $OUT == "traefik.http.routers.desktop-updates-staging-new-example.rule traefik.http.services.desktop-updates-staging-new-example.loadbalancer.server.port " ]]'
 OUT=$(jq -r '.services["desktop-updates"].volumes[] | select(.target == "/srv/desktop") | .source' \
   "$WORK/config.json" 2>/dev/null) || OUT=error
 check 'the local stack starts it with the staging manifest' '[[ $OUT == */environments/staging/desktop ]]'

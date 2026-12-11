@@ -611,7 +611,8 @@ STATE=/var/lib/cadenway-agent/test
 # beside the daemon), so the published file is checked where the agent writes it. It turns healthy
 # once the file its definition names exists in a volume: a failure that clears without a new
 # commit, and a definition whose new container never turns healthy. A second argument holds the
-# container in `starting` that long. Its label carries the DOMAIN of the host settings.
+# container in `starting` that long. Its labels carry the DOMAIN of the host settings and the router
+# name the agent derives from it.
 readonly FEED_GATE=cadenway-test-feed-gate
 docker volume create "$FEED_GATE" >/dev/null
 feed_gate() { docker run --rm -v "$FEED_GATE:/gate" busybox:1.37.0 touch "/gate/$1"; }
@@ -625,6 +626,7 @@ services:
       FEED_READY: $1
     labels:
       test.domain: \${DOMAIN:-none}
+      test.route: \${CADENWAY_DESKTOP_FEED_ROUTE:-none}
     healthcheck: { test: ['CMD', 'test', '-e', '/gate/$1'], interval: 2s, retries: 2, start_period: ${2:-1s} }
     volumes:
       - feed-gate:/gate
@@ -645,7 +647,8 @@ release() {
   manifest "{\"version\":\"$1\",\"platforms\":{\"linux-x86_64\":{\"url\":\"https://example.com/cadenway_$1.AppImage\",\"signature\":\"c2lnbmF0dXJl\"}}}"
 }
 here() { git -C "$R" rev-parse HEAD; }
-feed_is() { [[ $(cat "$STATE"/feed 2>/dev/null) == "$1" ]]; }
+# The `feed` record names the commit, then the digest of the host settings it was brought up with.
+feed_is() { [[ $(cut -d' ' -f1 "$STATE"/feed 2>/dev/null) == "$1" ]]; }
 served() { [[ $(jq -r .version "$FEED" 2>/dev/null) == "$1" ]]; }
 # Feed containers (the project cadenway-test-desktop) running, in any state, and the FEED_READY and
 # domain label of the one that runs.
@@ -653,6 +656,7 @@ feeds() { docker ps --filter label=com.docker.compose.project=cadenway-test-desk
 all_feeds() { docker ps -a --filter label=com.docker.compose.project=cadenway-test-desktop --format '{{.ID}}'; }
 feed_ready() { docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(feeds)" | sed -n 's/^FEED_READY=//p'; }
 feed_domain() { docker inspect --format '{{index .Config.Labels "test.domain"}}' "$(feeds)"; }
+feed_route() { docker inspect --format '{{index .Config.Labels "test.route"}}' "$(feeds)"; }
 # The commit at HEAD is applied, its manifest refused (not served) and the feed done otherwise.
 refused() { head_is applied && [[ $(cat "$STATE"/feed-refused 2>/dev/null) == $(here) ]] && feed_is "$(here)" && served "$1"; }
 # The published nginx configuration of the commit at HEAD, named by the SHA-256 of its content.
@@ -782,6 +786,13 @@ write_feed ok
 commit 'the feed definition loads again'
 run_agent
 check 'the feed comes back to the commit, kept as it was' 'feed_is "$(here)" && [[ $(all_feeds) == "$FEED_CONTAINER" ]]'
+# The recorded container removed behind the agent's back: the commit's record alone does not keep
+# the next tick from bringing the feed up again.
+docker rm -f "$FEED_CONTAINER" >/dev/null
+run_agent
+check 'a feed container that is gone is brought up again' '[[ $OUT == *"no longer serves"* ]] && feed_is "$(here)" && [[ $(feeds | wc -l) == 1 && $(feeds) != "$FEED_CONTAINER"* ]]'
+check 'and the next tick leaves it be' 'run_agent; [[ $OUT != *"no longer serves"* ]] && feed_is "$(here)"'
+FEED_CONTAINER=$(feeds)
 # A run stopped after recording the commit and before publishing its manifest.
 rm -f "$FEED" "$STATE"/feed
 run_agent
@@ -807,11 +818,13 @@ check 'the newer manifest is offered, its feed not done' 'served 1.3.0 && ! feed
 git -C $R reset -q --hard "$ROLLBACK"
 run_agent
 check 'going back to the commit before brings its manifest back' 'head_is applied && feed_is "$ROLLBACK" && served 1.2.0 && [[ $(all_feeds | wc -l) == 1 ]]'
-# New host settings (the domain), after which Ansible forgets the feed record.
+# New host settings (the domain): the record names the settings it was brought up with, so the
+# agent brings the feed up again by itself, under its own router name.
+OLD_ROUTE=$(feed_route)
 echo 'DOMAIN=new.example' >>/etc/cadenway/env/test.env
-rm -f "$STATE"/feed
 run_agent
 check 'new host settings bring the feed up again with them' 'feed_is "$ROLLBACK" && [[ $(all_feeds | wc -l) == 1 && $(feed_domain) == new.example ]]'
+check 'under a router named after the new domain' '[[ $(feed_route) == desktop-updates-test-new-example && $OLD_ROUTE != "$(feed_route)" ]]'
 sed -i '/^DOMAIN=/d' /etc/cadenway/env/test.env
 # A docker call of the feed that hangs: the attempt and the cleanup each end at their bound, and the
 # run releases the lock.

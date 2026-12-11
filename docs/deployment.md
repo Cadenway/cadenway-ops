@@ -66,8 +66,12 @@ staging or to production, is always a manual decision.
    a success as after a failure: a docker call that hangs ends with its process and never holds the
    agent's lock. A feed that is not done is said once and finished on the next ticks from the
    recorded commit; its record is removed before anything is published, so a rollback to an older
-   commit always brings that commit's manifest back. Changing the host settings (the domain) with
-   Ansible makes the next run bring the feed up again.
+   commit always brings that commit's manifest back. The record names the commit and the digest of
+   the host settings the feed was brought up with, and the feed counts as done only while its
+   recorded container is healthy: changing the host settings (the domain) with Ansible, or a feed
+   container that is gone or unhealthy, makes the next run bring the feed up again. Its Traefik
+   router and service are named after the environment and the domain, so a container for a new
+   domain never redefines the router of the one still serving the old domain.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:
    - **applied**: with the duration;
    - **failed** when the desired state itself is wrong (unhealthy container, failed migration,

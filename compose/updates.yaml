@@ -41,8 +41,11 @@ services:
     labels:
       - traefik.enable=true
       - traefik.docker.network=cadenway-edge-${ENVIRONMENT:-local}
-      - traefik.http.routers.desktop-updates-${ENVIRONMENT:-local}.rule=Host(`updates.${DOMAIN}`)
-      - traefik.http.services.desktop-updates-${ENVIRONMENT:-local}.loadbalancer.server.port=8080
+      # The agent names the router and service after the environment and its domain
+      # (CADENWAY_DESKTOP_FEED_ROUTE): a container brought up for a new domain beside the one still
+      # serving the old domain never redefines the old router with another Host rule.
+      - traefik.http.routers.${CADENWAY_DESKTOP_FEED_ROUTE:-desktop-updates-local}.rule=Host(`updates.${DOMAIN}`)
+      - traefik.http.services.${CADENWAY_DESKTOP_FEED_ROUTE:-desktop-updates-local}.loadbalancer.server.port=8080
     healthcheck:
       test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/health/ready']
       interval: 10s
