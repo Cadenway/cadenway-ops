@@ -10,9 +10,10 @@
 # that exits with 75 is retried with backoff, then applied; one that keeps exiting with 75 fails
 # once its attempts run out; one that exits with 1 fails at once. A retry that cannot be saved fails,
 # a corrupt retry record counts as exhausted, and retry settings with a leading zero are refused.
-# The desktop update manifest is published only once its commit is applied, kept through a failed
-# or retried commit, withdrawn with the file; a feed that does not start is said once and tried
-# again on later ticks while the backends deploy.
+# The desktop update manifest is published only once its commit is recorded as applied, kept
+# through a failed or retried commit, refused when it is not one valid manifest, withdrawn with the
+# file, and published again by the next tick when a run stopped before; a feed that does not start
+# is said once and finished from the applied commit even while a newer commit is retried.
 #
 #   docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/agent:/agent:ro" \
 #     docker:28.5.2-cli sh -c "apk add --no-cache bash >/dev/null && bash /agent/tests/e2e.sh"
@@ -598,52 +599,70 @@ check 'decimal settings accepted' '[[ $RESULT == 0 ]] && head_is applied'
 echo '=== 29. the desktop update feed: published once applied, never blocking a backend'
 FEED=/opt/cadenway/published/test/desktop/update.json
 # The real feed mounts the published directory; this one cannot (the agent runs in a container
-# beside the daemon), so the published file is checked where the agent writes it.
-write_feed() {
-  cat >$R/compose/feed.yaml <<EOF
+# beside the daemon), so the published file is checked where the agent writes it. It turns healthy
+# once /tmp/ok exists in it: a failure that clears without a new commit.
+cat >$R/compose/feed.yaml <<'EOF'
 services:
   desktop-updates:
     image: busybox:1.37.0
     command: ['sleep', 'infinity']
-    healthcheck: { test: ['CMD', '$1'], interval: 2s, retries: 2, start_period: 1s }
+    healthcheck: { test: ['CMD', 'test', '-e', '/tmp/ok'], interval: 2s, retries: 2, start_period: 1s }
     networks: [internal]
 networks:
   internal: {}
 EOF
-}
 manifest() {
   mkdir -p $R/environments/test/desktop
   printf '%s\n' "$1" >$R/environments/test/desktop/update.json
 }
-feed_ok() { [[ $(cat /var/lib/cadenway-agent/test/feed 2>/dev/null) == $(git -C "$R" rev-parse HEAD) ]]; }
-write_feed false
+release() {
+  manifest "{\"version\":\"$1\",\"platforms\":{\"linux-x86_64\":{\"url\":\"https://example.com/cadenway_$1.AppImage\",\"signature\":\"c2lnbmF0dXJl\"}}}"
+}
+feed_is() { [[ $(cat /var/lib/cadenway-agent/test/feed 2>/dev/null) == "$1" ]]; }
 echo '  - feed.yaml' >>$R/compose/compose.yaml
-manifest '{"version":"1.0.0","platforms":{}}'
+release 1.0.0
 write_web true third
-commit 'release desktop 1.0.0 with a feed that does not start'
+commit 'release desktop 1.0.0 with a feed that does not start yet'
+FIRST_FEED=$(git -C "$R" rev-parse HEAD)
 run_agent
 check 'the backends are applied' 'head_is applied && [[ $(docker exec "$(web | cut -d" " -f1)" cat /srv/config.txt) == third ]]'
 check 'the manifest is published' '[[ $(jq -r .version "$FEED") == 1.0.0 ]]'
-check 'the feed failure is said' '[[ $RESULT == 0 && $OUT == *"update feed did not come up"* ]] && ! feed_ok'
+check 'the feed failure is said' '[[ $RESULT == 0 && $OUT == *"update feed did not come up"* ]] && ! feed_is "$FIRST_FEED"'
 run_agent
-check 'tried again on the next tick, said once' '[[ $OUT == *"feed is still not up"* && $OUT != *"did not come up"* ]] && ! feed_ok'
-write_feed true
+check 'tried again on the next tick, said once' '[[ $OUT == *"feed is still not up"* && $OUT != *"did not come up"* ]] && ! feed_is "$FIRST_FEED"'
+release 1.1.0
+versions 1.37.0 0.0.0-does-not-exist
+commit 'release desktop 1.1.0 with a backend that cannot be pulled'
+run_agent
+check 'a commit being retried publishes nothing' 'head_is retrying && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+docker exec "$(containers desktop-updates | cut -d" " -f1)" touch /tmp/ok
+run_agent
+check 'the feed of the applied commit finishes while a newer one is retried' 'head_is retrying && feed_is "$FIRST_FEED" && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+versions 1.37.0 1.37.0
 manifest 'not json'
-commit 'fix the feed with an invalid manifest'
+commit 'an invalid manifest'
 run_agent
 check 'an invalid manifest fails the commit' 'head_is failed && [[ $OUT == *"invalid environments/test/desktop/update.json"* ]]'
 check 'the published manifest stays' '[[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+release 1.1.0
+cat $R/environments/test/desktop/update.json $R/environments/test/desktop/update.json >/tmp/two.json
+mv /tmp/two.json $R/environments/test/desktop/update.json
+commit 'two manifests in one file'
+run_agent
+check 'two concatenated manifests fail the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
 manifest '{"version":"1.1.0","platforms":{}}'
+commit 'a manifest without an installer'
+run_agent
+check 'a manifest without an installer fails the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+release 1.1.0
 commit 'release desktop 1.1.0'
 run_agent
-check 'applied, the feed up' 'head_is applied && feed_ok && [[ $(containers desktop-updates | wc -l) == 1 ]]'
+check 'applied, the feed up' 'head_is applied && feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $(containers desktop-updates | wc -l) == 1 ]]'
 check 'the new manifest is published' '[[ $(jq -r .version "$FEED") == 1.1.0 ]]'
-manifest '{"version":"1.2.0","platforms":{}}'
-versions 1.37.0 0.0.0-does-not-exist
-commit 'release desktop 1.2.0 with a backend that cannot be pulled'
+# A run stopped after recording the commit and before publishing its manifest.
+rm -f "$FEED" /var/lib/cadenway-agent/test/feed
 run_agent
-check 'a commit being retried publishes nothing' 'head_is retrying && [[ $(jq -r .version "$FEED") == 1.1.0 ]]'
-versions 1.37.0 1.37.0
+check 'the next tick publishes the manifest of the recorded commit' '[[ $(jq -r .version "$FEED") == 1.1.0 ]] && feed_is "$(git -C "$R" rev-parse HEAD)"'
 rm -r $R/environments/test/desktop
 commit 'withdraw the desktop release'
 run_agent

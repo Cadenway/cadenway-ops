@@ -4,17 +4,18 @@
 # whether a newer version exists. That manifest lives in this repository, at
 # environments/<env>/desktop/update.json: the Deploy workflow of cadenway-desktop writes it, with a
 # released version and the addresses and signatures of its signed installers, which stay on the
-# GitHub release. A deploy of an older version is the rollback. This container only serves the file:
-# the application verifies each installer with the public key built into it, so the feed is not
-# what users trust. No manifest (before the first deploy) answers 404, which the application reads
-# as "no update".
+# GitHub release. This container only serves the file: the application verifies each installer with
+# the public key built into it, so the feed is not what users trust. No manifest (before the first
+# deploy, or withdrawn) answers 204, which the Tauri updater reads as "no update".
 #
 # The feed never serves the worktree. On a host, the GitOps agent copies the manifest of a commit
 # into its own directory (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop) by an atomic
-# rename, only once that commit is applied: a commit that fails or is being retried never offers its
-# version. The agent also brings this container up apart from the infrastructure, after the
-# backends, so a feed that does not start never holds back a deploy. Locally, the feed serves the
-# staging manifest of the checkout.
+# rename, only once that commit is recorded as applied: a commit that fails or is being retried
+# never offers its version. The agent also brings this container up apart from the infrastructure,
+# after the backends, so a feed that does not start never holds back a deploy. Without
+# CADENWAY_DESKTOP_FEED (an agent installed before the feed existed, until Ansible upgrades it) the
+# feed mounts an empty directory and offers nothing: never the manifest of another environment.
+# Locally, compose.local.yaml mounts the staging manifest of the checkout instead.
 services:
   desktop-updates:
     image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
@@ -25,12 +26,12 @@ services:
       # not when a file it mounts does: changing this value with the file is what makes every
       # environment restart the feed with the new configuration (compose/tests/service-wiring.sh
       # checks that the two match).
-      NGINX_CONF_SHA256: dc75265cfa9f5876b9fab9f00c2d723a54ff3890d7ea29f6879cf52bd7a0bd8a
+      NGINX_CONF_SHA256: 4aa71126146a7be6d3727d0ff127d7b1a9e4c35b00dd3b31fc4b29320cb3ed8b
     tmpfs:
       - /tmp
     volumes:
       - ./updates/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${CADENWAY_DESKTOP_FEED:-../environments/staging/desktop}:/srv/desktop:ro
+      - ${CADENWAY_DESKTOP_FEED:-./updates/no-manifest}:/srv/desktop:ro
     networks:
       - edge
     labels:

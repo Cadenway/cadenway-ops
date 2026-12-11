@@ -16,11 +16,18 @@ service's Deploy workflow (`workflow_dispatch` with the older version) changes w
 
 `desktop/update.json` is the same for the desktop application: its Deploy workflow writes the
 version, the notes and, per platform, the address and signature of the installer published on the
-GitHub release. The agent publishes the file of a commit only once that commit is applied, into
+GitHub release. The agent checks that it is one JSON object with a SemVer `version` and, for each
+platform, an `https://` installer address and a signature; a commit with any other file fails. It
+publishes the file of a commit only once that commit is recorded as applied, into
 `/opt/cadenway/published/<env>/desktop/`, which `compose/updates.yaml` serves; a commit that fails
 or is being retried never offers its version. Until the first deploy the file is absent and the
-feed answers 404, which the application reads as no update. Rolling back is a Deploy of the older
-version.
+feed answers 204, which the application reads as no update.
+
+Rolling back is a Deploy of the older version. The desktop application installs the version the
+feed offers whenever it differs from its own, lower included (its updater does not keep Tauri's
+default "newer only" comparison), so installed applications go back too. A release of the
+application without that comparison only stops being offered: the applications that installed it
+stay on it until a higher version ships.
 
 The public settings of an environment (domain, scheme, image owner) are not here: Ansible writes
 them on the host from `ansible/inventory/group_vars/cadenway.yml`.

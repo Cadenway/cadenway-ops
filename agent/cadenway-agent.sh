@@ -14,10 +14,11 @@
 #      URL of its database, start the new container beside the old one, wait for `healthy`, then
 #      remove the old one. A failure keeps the old container;
 #      reconcile allowlisted companion replicas after their owners, with migrations on owners only;
-#   4. once every deployable is applied, publish the desktop update manifest of the commit
-#      (environments/<env>/desktop/update.json) into a directory outside the worktree, then bring
-#      the update feed (desktop-updates) up; a feed that does not come up is reported and tried
-#      again on the next ticks, without holding back the backends;
+#   4. once every deployable is applied, record the commit as applied, then publish its desktop
+#      update manifest (environments/<env>/desktop/update.json) into a directory outside the
+#      worktree and bring the update feed (desktop-updates) up; a feed that is not done is reported
+#      and finished on the next ticks from the recorded commit, whatever a newer commit does,
+#      without holding back the backends;
 #   5. record the commit as applied; or as failed when the desired state itself is wrong (never
 #      retried); or retry on the next tick when the failure is transient (registry, network), and
 #      notify once per commit. A migration that exits with 75 is transient too, but its retries
@@ -540,12 +541,22 @@ missing_variables() {
   } | sort -u
 }
 
-# Refuses a desktop update manifest that is not the static JSON of the Tauri updater: an object with
-# a string `version` and a `platforms` object. No manifest is valid (no update offered).
+# Refuses a desktop update manifest that is not the static JSON of the Tauri updater: exactly one
+# JSON document, an object whose `version` is a SemVer version and whose `platforms` names at least
+# one target, each with an `https://` installer `url` and a non-empty `signature`. The feed serves
+# the file as it is, so a stream of several documents is refused too: the updater would not parse
+# it. No manifest is valid (no update offered).
 valid_feed_manifest() {
   local manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
   [[ ! -e $manifest ]] ||
-    jq -e 'type == "object" and (.version | type == "string") and (.platforms | type == "object")' \
+    jq -e -s '
+      length == 1 and (.[0] | type == "object" and
+        (.version | type == "string" and
+          test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$")) and
+        (.platforms | type == "object" and length > 0 and all(.[];
+          type == "object" and
+          (.url | type == "string" and startswith("https://")) and
+          (.signature | type == "string" and length > 0))))' \
       "$manifest" >/dev/null 2>&1
 }
 
@@ -581,16 +592,32 @@ apply_feed() {
   rm -f "$state/feed-retrying"
 }
 
-# For an applied commit whose feed is not up yet: decrypts the secrets Compose interpolates, tries
-# the feed again, and removes them.
-retry_feed() {
+# Publishes the manifest of the applied commit and brings the feed up, from the worktree checked
+# out at that commit; records the commit in `feed` once both are done.
+publish_and_apply_feed() {
+  local env=$1 commit=$2
+  if ! publish_feed "$env"; then
+    log "$env: the desktop update manifest of ${commit:0:12} cannot be published"
+    return 1
+  fi
+  apply_feed "$env" "$commit"
+}
+
+# For the recorded applied commit whose feed is not done (a feed that did not come up, or a run
+# stopped between recording the commit and publishing its manifest): checks that commit out again,
+# decrypts the secrets Compose interpolates, publishes and starts the feed, and removes the secrets.
+# Runs on every tick whatever happens to a newer commit, so a newer commit that fails or is retried
+# never leaves the feed of the applied one behind, and never lends it its own manifest.
+reconcile_feed() {
   local env=$1 commit=$2
   ALERT_WEBHOOK_URL=''
-  if decrypt_secrets "$env"; then
+  if ! checkout "$ROOT/envs/$env" "$commit"; then
+    log "$env: ${commit:0:12} cannot be checked out to finish its update feed"
+  elif decrypt_secrets "$env"; then
     ALERT_WEBHOOK_URL=$(dotenv_value "$SECRETS_DIR/$env/secrets.env" ALERT_WEBHOOK_URL)
-    apply_feed "$env" "$commit" || log "$env: the desktop update feed is still not up"
+    publish_and_apply_feed "$env" "$commit" || log "$env: the desktop update feed is still not up"
   else
-    log "$env: the secrets of ${commit:0:12} cannot be decrypted to try the update feed again"
+    log "$env: the secrets of ${commit:0:12} cannot be decrypted to finish its update feed"
   fi
   rm -rf "${SECRETS_DIR:?}/$env"
 }
@@ -606,10 +633,10 @@ apply_environment() {
   mkdir -p "$state"
   applied=$(read_state "$state/applied")
   failed=$(read_state "$state/failed")
-  if [[ $commit == "$applied" ]]; then
-    [[ $(read_state "$state/feed") == "$commit" ]] || retry_feed "$env" "$commit"
-    return 0
+  if [[ -n $applied && $(read_state "$state/feed") != "$applied" ]]; then
+    reconcile_feed "$env" "$applied"
   fi
+  [[ $commit == "$applied" ]] && return 0
   if [[ $commit == "$failed" ]]; then
     log "$env: ${commit:0:12} failed before; waiting for a new commit"
     return 0
@@ -724,18 +751,18 @@ apply_environment() {
     done
   fi
 
-  if ((result == 0)) && ! publish_feed "$env"; then
-    result=$TRANSIENT
-    log "$env: the desktop update manifest cannot be published"
+  if ((result == 0)); then
+    # Recorded before the manifest is published: a run stopped in between leaves an applied commit
+    # whose feed the next tick finishes (reconcile_feed), never a published version the host has
+    # not recorded. A feed that is not up yet serves the new manifest as soon as it is.
+    printf '%s\n' "$commit" >"$state/applied"
+    publish_and_apply_feed "$env" "$commit" || true
   fi
-  # After the publication: a feed that is not up yet serves the new manifest as soon as it is.
-  ((result == 0)) && { apply_feed "$env" "$commit" || true; }
 
   rm -rf "${SECRETS_DIR:?}/$env"
   unset DOCKER_CONFIG
   case $result in
     0)
-      printf '%s\n' "$commit" >"$state/applied"
       rm -f "$state/failed" "$state/retrying"
       rm -rf "$state/migration-retries"
       notify "cadenway $env: ${commit:0:12} applied in $((SECONDS - start)) s; checked ${changed[*]:-no deployable} ($(git -C "$worktree" log -1 --format=%s))"
