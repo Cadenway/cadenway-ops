@@ -14,7 +14,11 @@
 #      URL of its database, start the new container beside the old one, wait for `healthy`, then
 #      remove the old one. A failure keeps the old container;
 #      reconcile allowlisted companion replicas after their owners, with migrations on owners only;
-#   4. record the commit as applied; or as failed when the desired state itself is wrong (never
+#   4. once every deployable is applied, publish the desktop update manifest of the commit
+#      (environments/<env>/desktop/update.json) into a directory outside the worktree, then bring
+#      the update feed (desktop-updates) up; a feed that does not come up is reported and tried
+#      again on the next ticks, without holding back the backends;
+#   5. record the commit as applied; or as failed when the desired state itself is wrong (never
 #      retried); or retry on the next tick when the failure is transient (registry, network), and
 #      notify once per commit. A migration that exits with 75 is transient too, but its retries
 #      back off and are bounded: once they run out, the commit fails.
@@ -63,6 +67,9 @@ declare -Ar COMPANION_OWNER_MODES=(
   [task-service-relay]=TASK_SERVICE_OUTBOX_MODE=dedicated
   [notification-service-worker]=NOTIFICATION_SERVICE_PROCESS_ROLE=api
 )
+# The update feed of the desktop application (compose/updates.yaml). It is not infrastructure: it
+# serves what the agent publishes after a commit is applied, and its failure never blocks a backend.
+readonly FEED_SERVICE=desktop-updates
 export SOPS_AGE_KEY_FILE=${SOPS_AGE_KEY_FILE:-/etc/cadenway/age.key}
 
 ALERT_WEBHOOK_URL=''
@@ -122,6 +129,10 @@ apply_edge() {
   printf '%s\n' "$commit" >"$STATE_DIR/edge/applied"
 }
 
+# The directory the update feed serves, outside the worktree: a checkout of a commit that is not
+# applied yet, or a worktree created again, never changes what clients are offered.
+feed_dir() { printf '%s\n' "$ROOT/published/$1/desktop"; }
+
 # Runs docker compose for one environment with its definitions, settings, versions and secrets.
 env_compose() {
   local env=$1
@@ -130,7 +141,7 @@ env_compose() {
   local process_file=$worktree/environments/$env/processes.env
   local -a process_settings=()
   [[ ! -f $process_file ]] || process_settings=(--env-file "$process_file")
-  CADENWAY_SERVICES=../environments/$env/services \
+  CADENWAY_SERVICES=../environments/$env/services CADENWAY_DESKTOP_FEED=$(feed_dir "$env") \
     docker compose -p "cadenway-$env" --project-directory "$worktree/compose" \
     -f "$worktree/compose/compose.yaml" \
     --env-file "$SETTINGS_DIR/env/$env.env" \
@@ -529,6 +540,61 @@ missing_variables() {
   } | sort -u
 }
 
+# Refuses a desktop update manifest that is not the static JSON of the Tauri updater: an object with
+# a string `version` and a `platforms` object. No manifest is valid (no update offered).
+valid_feed_manifest() {
+  local manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
+  [[ ! -e $manifest ]] ||
+    jq -e 'type == "object" and (.version | type == "string") and (.platforms | type == "object")' \
+      "$manifest" >/dev/null 2>&1
+}
+
+# Publishes the manifest of the checked-out commit, by an atomic rename: the feed serves either the
+# previous file or the new one, never a partial one. A commit without a manifest withdraws it.
+publish_feed() {
+  local env=$1 dir manifest=$ROOT/envs/$1/environments/$1/desktop/update.json
+  dir=$(feed_dir "$env")
+  mkdir -p "$dir" || return 1
+  if [[ ! -e $manifest ]]; then
+    rm -f "$dir/update.json"
+    return
+  fi
+  cp "$manifest" "$dir/.update.json.new" && chmod 0644 "$dir/.update.json.new" &&
+    mv -f "$dir/.update.json.new" "$dir/update.json"
+}
+
+# Brings the update feed to the definition of the applied commit; records it in `feed` once it
+# serves. A failure is said once per commit and the next ticks try again (retry_feed).
+apply_feed() {
+  local env=$1 commit=$2 state=$STATE_DIR/$1
+  if env_compose "$env" config --services | grep -qxF "$FEED_SERVICE"; then
+    if ! env_compose "$env" pull --quiet "$FEED_SERVICE" ||
+      ! env_compose "$env" up -d --wait --wait-timeout 60 "$FEED_SERVICE"; then
+      if [[ $(read_state "$state/feed-retrying") != "$commit" ]]; then
+        printf '%s\n' "$commit" >"$state/feed-retrying"
+        notify "cadenway $env: the desktop update feed did not come up at ${commit:0:12}; the backends are applied; retrying"
+      fi
+      return 1
+    fi
+  fi
+  printf '%s\n' "$commit" >"$state/feed"
+  rm -f "$state/feed-retrying"
+}
+
+# For an applied commit whose feed is not up yet: decrypts the secrets Compose interpolates, tries
+# the feed again, and removes them.
+retry_feed() {
+  local env=$1 commit=$2
+  ALERT_WEBHOOK_URL=''
+  if decrypt_secrets "$env"; then
+    ALERT_WEBHOOK_URL=$(dotenv_value "$SECRETS_DIR/$env/secrets.env" ALERT_WEBHOOK_URL)
+    apply_feed "$env" "$commit" || log "$env: the desktop update feed is still not up"
+  else
+    log "$env: the secrets of ${commit:0:12} cannot be decrypted to try the update feed again"
+  fi
+  rm -rf "${SECRETS_DIR:?}/$env"
+}
+
 # Applies one environment at a commit. Returns 0 when applied, 1 when the commit failed (recorded,
 # not retried), TRANSIENT when it will be tried again on the next tick.
 apply_environment() {
@@ -540,7 +606,10 @@ apply_environment() {
   mkdir -p "$state"
   applied=$(read_state "$state/applied")
   failed=$(read_state "$state/failed")
-  [[ $commit == "$applied" ]] && return 0
+  if [[ $commit == "$applied" ]]; then
+    [[ $(read_state "$state/feed") == "$commit" ]] || retry_feed "$env" "$commit"
+    return 0
+  fi
   if [[ $commit == "$failed" ]]; then
     log "$env: ${commit:0:12} failed before; waiting for a new commit"
     return 0
@@ -567,6 +636,9 @@ apply_environment() {
     if [[ -n $missing ]]; then
       result=1
       notify "cadenway $env: ${commit:0:12} misses $(tr '\n' ' ' <<<"$missing")"
+    elif ! valid_feed_manifest "$env"; then
+      result=1
+      notify "cadenway $env: ${commit:0:12} has an invalid environments/$env/desktop/update.json"
     elif ! env_compose "$env" config -q; then
       result=1
     elif ! login_registry "$env"; then
@@ -599,7 +671,7 @@ apply_environment() {
     done
     mapfile -t infrastructure < <(env_compose "$env" config --services |
       grep -vxF -f <(basename -s .yaml "$worktree/environments/$env/services"/*.yaml) |
-      grep -vxF -f <(printf '%s\n' "${!COMPANION_OWNERS[@]}"))
+      grep -vxF -f <(printf '%s\n' "${!COMPANION_OWNERS[@]}" "$FEED_SERVICE"))
     if ((${#infrastructure[@]} == 0)); then
       result=1
     elif ! env_compose "$env" pull --quiet "${infrastructure[@]}" ||
@@ -651,6 +723,13 @@ apply_environment() {
       fi
     done
   fi
+
+  if ((result == 0)) && ! publish_feed "$env"; then
+    result=$TRANSIENT
+    log "$env: the desktop update manifest cannot be published"
+  fi
+  # After the publication: a feed that is not up yet serves the new manifest as soon as it is.
+  ((result == 0)) && { apply_feed "$env" "$commit" || true; }
 
   rm -rf "${SECRETS_DIR:?}/$env"
   unset DOCKER_CONFIG

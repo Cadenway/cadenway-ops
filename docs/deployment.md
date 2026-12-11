@@ -45,7 +45,9 @@ staging or to production, is always a manual decision.
    healthy, runs its migrations in a one-off container (`node dist/migrate.js` when the image has
    it), to which it gives the migrator URL of its database ([database](database.md#variables)),
    starts the new container beside the old one, waits up to 60 s for `healthy` and removes the old
-   one.
+   one. Once every deployable is applied, it publishes the desktop update manifest of the commit
+   ([environments](../environments/README.md)) and brings the update feed up; a feed that does not
+   start is said once and tried again on the next ticks, without holding back any backend.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:
    - **applied**: with the duration;
    - **failed** when the desired state itself is wrong (unhealthy container, failed migration,

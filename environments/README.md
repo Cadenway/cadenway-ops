@@ -16,9 +16,11 @@ service's Deploy workflow (`workflow_dispatch` with the older version) changes w
 
 `desktop/update.json` is the same for the desktop application: its Deploy workflow writes the
 version, the notes and, per platform, the address and signature of the installer published on the
-GitHub release. A host serves the file as it is, through `compose/updates.yaml`; until the first
-deploy it is absent and the feed answers 404, which the application reads as no update. Rolling
-back is a Deploy of the older version.
+GitHub release. The agent publishes the file of a commit only once that commit is applied, into
+`/opt/cadenway/published/<env>/desktop/`, which `compose/updates.yaml` serves; a commit that fails
+or is being retried never offers its version. Until the first deploy the file is absent and the
+feed answers 404, which the application reads as no update. Rolling back is a Deploy of the older
+version.
 
 The public settings of an environment (domain, scheme, image owner) are not here: Ansible writes
 them on the host from `ansible/inventory/group_vars/cadenway.yml`.

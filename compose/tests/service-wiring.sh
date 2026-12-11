@@ -3,7 +3,8 @@
 # generator (refuses a missing file, writes one pair per issuer, changes nothing on a second run,
 # prints without writing), keys that really sign and verify, and the environment Compose builds
 # from them: each service trusts exactly the backends allowed to call it, each caller has its
-# private key and the addresses of the services it calls.
+# private key and the addresses of the services it calls. Also checks that the update feed's
+# definition carries the hash of its nginx configuration.
 #
 #   bash compose/tests/service-wiring.sh
 #
@@ -546,5 +547,10 @@ console.log('wired');
 JS
 ) || true
 check 'trusted issuers, private keys, addresses, switches, SMTP, S3, Garage CORS, Meilisearch and WebAuthn' '[[ $OUT == wired ]]'
+
+echo '=== 4. the update feed restarts when its configuration changes'
+OUT=$(sed -n 's/^ *NGINX_CONF_SHA256: *//p' updates.yaml)
+check 'NGINX_CONF_SHA256 is the hash of updates/nginx.conf' \
+  '[[ $OUT == $(sha256sum updates/nginx.conf | cut -c1-64) ]]'
 
 exit "$FAILED"

@@ -9,18 +9,28 @@
 # what users trust. No manifest (before the first deploy) answers 404, which the application reads
 # as "no update".
 #
-# The directory is bind-mounted read-only from the environment's checkout, so a new manifest is
-# served as soon as the GitOps agent checks out its commit, without restarting the container.
+# The feed never serves the worktree. On a host, the GitOps agent copies the manifest of a commit
+# into its own directory (CADENWAY_DESKTOP_FEED, /opt/cadenway/published/<env>/desktop) by an atomic
+# rename, only once that commit is applied: a commit that fails or is being retried never offers its
+# version. The agent also brings this container up apart from the infrastructure, after the
+# backends, so a feed that does not start never holds back a deploy. Locally, the feed serves the
+# staging manifest of the checkout.
 services:
   desktop-updates:
     image: nginxinc/nginx-unprivileged:1.30.6-alpine3.24@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
     restart: unless-stopped
     read_only: true
+    environment:
+      # SHA-256 of updates/nginx.conf. Compose recreates a container when its definition changes,
+      # not when a file it mounts does: changing this value with the file is what makes every
+      # environment restart the feed with the new configuration (compose/tests/service-wiring.sh
+      # checks that the two match).
+      NGINX_CONF_SHA256: dc75265cfa9f5876b9fab9f00c2d723a54ff3890d7ea29f6879cf52bd7a0bd8a
     tmpfs:
       - /tmp
     volumes:
       - ./updates/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${CADENWAY_SERVICES:-../environments/staging/services}/../desktop:/srv/desktop:ro
+      - ${CADENWAY_DESKTOP_FEED:-../environments/staging/desktop}:/srv/desktop:ro
     networks:
       - edge
     labels:
