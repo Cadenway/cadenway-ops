@@ -48,9 +48,13 @@ staging or to production, is always a manual decision.
    one. Once every deployable is applied, it records the commit (a record it cannot write retries
    the commit and publishes nothing), then publishes the desktop update manifest and the feed's
    nginx configuration of the commit ([environments](../environments/README.md)) and brings the
-   update feed to that commit, a new container beside the old one; a feed that is not done is said
-   once and finished on the next ticks from the recorded commit, whatever a newer commit does,
-   without holding back any backend. The feed has its own Compose profile, `desktop-feed`, which
+   update feed to that commit, a new container beside the old one, within
+   `CADENWAY_FEED_TIMEOUT` (300 s by default, image pull included). Each nginx configuration is
+   published under the SHA-256 of its content and never rewritten, so the container that serves
+   keeps its own file and still starts after a restart when a newer configuration was rejected;
+   files no feed container mounts are removed once the feed serves the commit. A feed that is not
+   done is said once and finished on the next ticks from the recorded commit, after the backends of
+   any newer commit, so it never holds one back. The feed has its own Compose profile, `desktop-feed`, which
    only an agent that knows it enables: an older agent neither starts it nor waits for it, until
    Ansible upgrades the agent.
 5. The outcome of a commit, posted to `ALERT_WEBHOOK_URL`:

@@ -638,7 +638,11 @@ release() {
   manifest "{\"version\":\"$1\",\"platforms\":{\"linux-x86_64\":{\"url\":\"https://example.com/cadenway_$1.AppImage\",\"signature\":\"c2lnbmF0dXJl\"}}}"
 }
 feed_is() { [[ $(cat "$STATE"/feed 2>/dev/null) == "$1" ]]; }
+# The published nginx configuration of the commit at HEAD, named by the SHA-256 of its content.
+conf_of() { printf '/opt/cadenway/published/test/nginx/%s.conf\n' "$(sha256sum $R/compose/updates/nginx.conf | cut -d' ' -f1)"; }
 write_feed ok
+mkdir -p $R/compose/updates
+echo 'server { listen 8080; }' >$R/compose/updates/nginx.conf
 echo '  - feed.yaml' >>$R/compose/compose.yaml
 check 'an agent without the profile does not see the feed' '! docker compose -f $R/compose/compose.yaml config --services 2>/dev/null | grep -qxF desktop-updates'
 release 1.0.0
@@ -648,6 +652,7 @@ FIRST_FEED=$(git -C "$R" rev-parse HEAD)
 run_agent
 check 'the backends are applied' 'head_is applied && [[ $(docker exec "$(web | cut -d" " -f1)" cat /srv/config.txt) == third ]]'
 check 'the manifest is published' '[[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+check 'the nginx configuration is published under its hash' '[[ -f $(conf_of) ]]'
 check 'the feed failure is said' '[[ $RESULT == 0 && $OUT == *"update feed did not come up"* ]] && ! feed_is "$FIRST_FEED"'
 check 'an unhealthy first feed container goes' '[[ -z $(containers desktop-updates) ]]'
 run_agent
@@ -657,6 +662,7 @@ versions 1.37.0 0.0.0-does-not-exist
 commit 'release desktop 1.1.0 with a backend that cannot be pulled'
 run_agent
 check 'a commit being retried publishes nothing' 'head_is retrying && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+check 'the unfinished feed comes after the backends of the newer commit' '[[ $OUT == *"not fully applied"*"feed is still not up"* ]]'
 feed_gate ok
 run_agent
 check 'the feed of the applied commit finishes while a newer one is retried' 'head_is retrying && feed_is "$FIRST_FEED" && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
@@ -684,21 +690,41 @@ manifest '{"version":"1.1.0-beta.01","platforms":{"linux-x86_64":{"url":"https:/
 commit 'a prerelease with a leading zero'
 run_agent
 check 'a version that is not SemVer fails the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+manifest '{"version":"1.1.0","pub_date":"2026-02-31T12:00:00Z","platforms":{"linux-x86_64":{"url":"https://example.com/a","signature":"c2ln"}}}'
+commit 'a publication date that does not exist'
+run_agent
+check 'an impossible date fails the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+manifest '{"version":"1.1.0","platforms":{"linux-x86_64":{"url":"https://example.com/a","signature":"c2ln"},"windows-x86_64":{"url":"https://example.com:99999/a","signature":"c2ln"}}}'
+commit 'an installer address with a port out of range on another platform'
+run_agent
+check 'a port out of range fails the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+manifest '{"version":"1.1.0","platforms":{"linux-x86_64":{"url":"https://10.0.0.999/a","signature":"c2ln"}}}'
+commit 'an installer address whose host is not a domain name'
+run_agent
+check 'a numeric host fails the commit' 'head_is failed && [[ $(jq -r .version "$FEED") == 1.0.0 ]]'
+manifest '{"version":"1.1.0","pub_date":"2028-02-29T23:59:59.123456789+01:00","platforms":{"linux-x86_64":{"url":"https://example.com:8443/a","signature":"c2ln"}}}'
+commit 'a leap day, a port and an offset'
+run_agent
+check 'a manifest with a real date and a port in range is applied' 'head_is applied && [[ $(jq -r .version "$FEED") == 1.1.0 ]]'
 release 1.1.0
 commit 'release desktop 1.1.0'
 run_agent
 check 'applied, the feed up' 'head_is applied && feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $(containers desktop-updates | wc -l) == 1 ]]'
 check 'the new manifest is published' '[[ $(jq -r .version "$FEED") == 1.1.0 ]]'
 FEED_CONTAINER=$(containers desktop-updates | cut -d' ' -f1)
+OLD_CONF=$(conf_of)
 write_feed never
-commit 'a feed definition whose new container never turns healthy'
+echo '# a second revision' >>$R/compose/updates/nginx.conf
+commit 'a feed definition and configuration whose new container never turns healthy'
 run_agent
 check 'the backends are applied, the feed not' 'head_is applied && ! feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $OUT == *"update feed did not come up"* ]]'
 check 'the feed that serves stays' '[[ $(containers desktop-updates | cut -d" " -f1) == "$FEED_CONTAINER" ]]'
+check 'its configuration stays beside the rejected one, for a restart' '[[ -f $OLD_CONF && -f $(conf_of) && $OLD_CONF != "$(conf_of)" ]]'
 write_feed ok
 commit 'the feed definition fixed'
 run_agent
 check 'the fixed feed replaces it' 'head_is applied && feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $(containers desktop-updates | wc -l) == 1 ]]'
+check 'a configuration no container mounts goes' '[[ ! -e $OLD_CONF && -f $(conf_of) ]]'
 # A run stopped after recording the commit and before publishing its manifest.
 rm -f "$FEED" "$STATE"/feed
 run_agent
@@ -713,6 +739,12 @@ check 'no temporary record left' '[[ ! -e "$STATE"/applied.new ]]'
 rm -r "$STATE"/applied
 run_agent
 check 'recorded and published once it can be' 'head_is applied && [[ $(jq -r .version "$FEED") == 1.2.0 ]]'
+release 1.2.1
+commit 'release desktop 1.2.1 with no time left for the feed'
+CADENWAY_FEED_TIMEOUT=0 run_agent
+check 'a feed attempt out of time holds back no backend' 'head_is applied && ! feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $OUT == *"cannot be read from the definitions"* ]]'
+run_agent
+check 'the next tick finishes it' 'feed_is "$(git -C "$R" rev-parse HEAD)" && [[ $(jq -r .version "$FEED") == 1.2.1 ]]'
 rm -r $R/environments/test/desktop
 commit 'withdraw the desktop release'
 run_agent
