@@ -726,6 +726,10 @@ services:
       meilisearch:
         condition: service_healthy
 
+  # Serves the staging manifest on http://updates.cadenway.localhost/desktop/update.json.
+  desktop-updates:
+    labels: *edge
+
   webapp:
     profiles: [core, full]
     labels: *edge

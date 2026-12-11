@@ -3,15 +3,22 @@
 Each folder is the desired state of one environment, applied by the GitOps agent of the host that
 runs it (see [deployment](../docs/deployment.md)).
 
-| File               | Written by                                | Holds                                                                          |
-| ------------------ | ----------------------------------------- | ------------------------------------------------------------------------------ |
-| `services/`        | the deploy workflow of each service (bot) | the definitions this environment runs; local development runs the staging ones |
-| `versions.env`     | the deploy workflow of each service (bot) | `<DEPLOYABLE>_VERSION=1.4.0`, one per line                                     |
-| `secrets.sops.env` | an operator, with `sops`                  | the secrets below, encrypted with SOPS and age                                 |
+| File               | Written by                                    | Holds                                                                          |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------ |
+| `services/`        | the deploy workflow of each service (bot)     | the definitions this environment runs; local development runs the staging ones |
+| `versions.env`     | the deploy workflow of each service (bot)     | `<DEPLOYABLE>_VERSION=1.4.0`, one per line                                     |
+| `secrets.sops.env` | an operator, with `sops`                      | the secrets below, encrypted with SOPS and age                                 |
+| `desktop/`         | the Deploy workflow of cadenway-desktop (bot) | `update.json`, the update feed served on `updates.<domain>`                    |
 
 A deployable without a line in `versions.env` is not started. Nobody edits `versions.env` or
 `services/` by hand, not even to roll back: the definitions pin the image digest, so only the
 service's Deploy workflow (`workflow_dispatch` with the older version) changes what a host runs.
+
+`desktop/update.json` is the same for the desktop application: its Deploy workflow writes the
+version, the notes and, per platform, the address and signature of the installer published on the
+GitHub release. A host serves the file as it is, through `compose/updates.yaml`; until the first
+deploy it is absent and the feed answers 404, which the application reads as no update. Rolling
+back is a Deploy of the older version.
 
 The public settings of an environment (domain, scheme, image owner) are not here: Ansible writes
 them on the host from `ansible/inventory/group_vars/cadenway.yml`.

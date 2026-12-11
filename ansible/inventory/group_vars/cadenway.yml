@@ -18,7 +18,8 @@ cadenway_ghcr_owner: '<org>'
 cadenway_acme_email: ops@example.com
 
 # What each environment answers on, whatever host runs it: the site on the domain itself (www.
-# redirects there), the web application on app., the gateways on api. and realtime.
+# redirects there), the web application on app., the gateways on api. and realtime., the update
+# feed of the desktop application on updates.
 cadenway_environment_settings:
   staging:
     domain: staging.cadenway.com
