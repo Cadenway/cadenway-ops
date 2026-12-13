@@ -15,11 +15,11 @@ variable.
 
 A definition writes either a literal or `${VARIABLE}`. Compose resolves the variable from:
 
-| Source                                            | Holds                                                                                                                                          | Locally                                      |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `/etc/cadenway/env/<env>.env`, written by Ansible | Public settings: `DOMAIN`, `PUBLIC_SCHEME`, `DESKTOP_SCHEME`, `GHCR_OWNER`, `NATS_URL`, `REDIS_URL`, `MEILI_URL`, the ten `<NAME>_SERVICE_URL` | `compose/.env`, copied from `.env.example`   |
-| `environments/<env>/versions.env`                 | `<NAME>_VERSION`                                                                                                                               | `compose/.env`                               |
-| `environments/<env>/secrets.sops.env`             | Everything secret or specific to the environment                                                                                               | `compose/.env`; the token keys are generated |
+| Source                                            | Holds                                                                                                                                                                 | Locally                                      |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `/etc/cadenway/env/<env>.env`, written by Ansible | Public settings: `DOMAIN`, `PUBLIC_SCHEME`, `DESKTOP_SCHEME`, `DESKTOP_ENVIRONMENT`, `GHCR_OWNER`, `NATS_URL`, `REDIS_URL`, `MEILI_URL`, the ten `<NAME>_SERVICE_URL` | `compose/.env`, copied from `.env.example`   |
+| `environments/<env>/versions.env`                 | `<NAME>_VERSION`                                                                                                                                                      | `compose/.env`                               |
+| `environments/<env>/secrets.sops.env`             | Everything secret or specific to the environment                                                                                                                      | `compose/.env`; the token keys are generated |
 
 The GitOps agent refuses a commit that leaves a variable unset. A definition that reads a new
 variable is therefore released after the variable exists on the host: the secret merged, or
@@ -31,6 +31,13 @@ code back to `<scheme>://auth/callback`. Each build registers its own scheme so 
 production install side by side: `cadenway` for production (the default when the setting is
 absent), `cadenway-staging` for staging and `cadenway-dev` locally. The webapp definition reads it
 with that default, so a host that predates the setting keeps working.
+
+`DESKTOP_ENVIRONMENT` names the desktop builds, `staging` or `production`, that the public site's
+Download section accepts from the update feed on `updates.<domain>`: a manifest of the other builds
+keeps the section's links to the latest release on GitHub. Production is the default when the
+setting is absent; staging and the local stack set `staging`. The site reads the feed from the
+browser, so the feed answers every origin (`Access-Control-Allow-Origin: *`); the manifest is public
+and read without credentials.
 
 ## Internal token
 
