@@ -759,6 +759,13 @@ services:
       # the sources works before the staging definition carries it. It follows TRAEFIK_HTTP_PORT, as
       # a second stack on another port has its own web application.
       WEBAPP_ORIGIN: ${PUBLIC_SCHEME:-https}://app.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
+      # The local API gateway, which the contact form posts to, and the update feed of the desktop
+      # application, which the Download section reads. The image refuses to start without them.
+      API_ORIGIN: ${PUBLIC_SCHEME:-https}://api.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
+      UPDATES_ORIGIN: ${PUBLIC_SCHEME:-https}://updates.${DOMAIN}${TRAEFIK_HTTP_PORT:+:${TRAEFIK_HTTP_PORT}}
+      # Desktop builds the Download section expects from that feed: there is no local build, so the
+      # stack offers the staging ones, like the staging environment.
+      DESKTOP_ENVIRONMENT: ${DESKTOP_ENVIRONMENT:-staging}
     image: ghcr.io/${GHCR_OWNER}/cadenway-website:${WEBSITE_VERSION}
     build:
       context: ../../cadenway-website

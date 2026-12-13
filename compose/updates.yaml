@@ -30,7 +30,7 @@ services:
       # not when a file it mounts does: changing this value with the file is what makes every
       # environment restart the feed with the new configuration (compose/tests/service-wiring.sh
       # checks that the two match).
-      NGINX_CONF_SHA256: 4aa71126146a7be6d3727d0ff127d7b1a9e4c35b00dd3b31fc4b29320cb3ed8b
+      NGINX_CONF_SHA256: b10cb19cb8a9d2966eda1e41423ca66e0e821a846e073d9e5a9d7a6a896176e1
     tmpfs:
       - /tmp
     volumes:

@@ -24,6 +24,7 @@ cadenway_environment_settings:
   staging:
     domain: staging.cadenway.com
     desktop_scheme: cadenway-staging
+    desktop_environment: staging
   prod:
     domain: cadenway.com
 
