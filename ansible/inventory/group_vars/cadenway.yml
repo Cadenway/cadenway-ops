@@ -23,6 +23,7 @@ cadenway_acme_email: ops@example.com
 cadenway_environment_settings:
   staging:
     domain: staging.cadenway.com
+    desktop_scheme: cadenway-staging
   prod:
     domain: cadenway.com
 
